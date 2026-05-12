@@ -4,29 +4,41 @@ class TaskModel {
   final String id;
   final double wJ; // Minuti totali (dal file Excel)
   final String? dueDate;
-  final double localPriorityBoost;
+  final int priorita;
   final bool isFixed;
   final int? nMaxLocalJ;
   final String? startDateUserJ;
+  final String? deadlineJ;
+  final String? idCommessa;
+  final String? idLavorazione;
+  final int nTecnici;
   final DateTime? preferredStartDate;
   final double travelTime; // Ore di spostamento
   final bool preemptionLock;
   final int? maxDeviationJ;
   final bool isManualModification;
+  final double? penaltyDelay;
+  final double? penaltySplit;
 
   TaskModel({
     required this.id,
     required this.wJ,
     this.dueDate,
-    this.localPriorityBoost = 0.0,
+    this.priorita = 5,
     this.isFixed = false,
     this.nMaxLocalJ,
     this.startDateUserJ,
+    this.deadlineJ,
+    this.idCommessa,
+    this.idLavorazione,
+    this.nTecnici = 1,
     this.preferredStartDate,
     this.travelTime = 0.0,
     this.preemptionLock = false,
     this.maxDeviationJ,
     this.isManualModification = false,
+    this.penaltyDelay,
+    this.penaltySplit,
   });
 
   factory TaskModel.fromMap(Map<String, dynamic> map) {
@@ -34,14 +46,20 @@ class TaskModel {
       id: map['ID_Task']?.toString() ?? 'Unknown',
       wJ: _parseAsDouble(map['W_j']),
       dueDate: map['Due_Date']?.toString(),
-      localPriorityBoost: _parseAsDouble(map['Local_Priority_Boost']),
+      priorita: map['Priorita'] ?? map['Local_Priority_Boost']?.toInt() ?? 5,
       isFixed: map['IsFixed'] ?? false,
       nMaxLocalJ: map['N_max_local_j'] as int?,
       startDateUserJ: map['StartDate_User_j']?.toString(),
+      deadlineJ: map['Deadline_j']?.toString(),
+      idCommessa: map['ID_Commessa']?.toString(),
+      idLavorazione: map['ID_Lavorazione']?.toString(),
+      nTecnici: map['N_Tecnici'] ?? 1,
       preferredStartDate: map['preferredStartDate'] != null ? DateTime.tryParse(map['preferredStartDate'].toString()) : null,
       travelTime: _parseAsDouble(map['Travel_Time'] ?? 0.0),
       preemptionLock: map['Preemption_Lock'] ?? false,
       maxDeviationJ: map['Max_Deviation_j'] as int?,
+      penaltyDelay: _parseAsDouble(map['Penalty_Delay'] ?? 2.0),
+      penaltySplit: _parseAsDouble(map['Penalty_Split'] ?? 5.0),
     );
   }
 
@@ -50,14 +68,20 @@ class TaskModel {
       'ID_Task': id,
       'W_j': hours, // IMPORTANTE: Inviamo le ORE al backend
       'Due_Date': dueDate,
-      'Local_Priority_Boost': localPriorityBoost,
+      'Priorita': priorita,
       'IsFixed': isFixed,
       'N_max_local_j': nMaxLocalJ,
       'StartDate_User_j': startDateUserJ,
+      'Deadline_j': deadlineJ,
+      'ID_Commessa': idCommessa,
+      'ID_Lavorazione': idLavorazione,
+      'N_Tecnici': nTecnici,
       'preferredStartDate': preferredStartDate?.toIso8601String().split('T')[0],
       'Travel_Time': travelTime,
       'Preemption_Lock': preemptionLock,
       'Max_Deviation_j': maxDeviationJ,
+      'Penalty_Delay': penaltyDelay,
+      'Penalty_Split': penaltySplit,
     };
   }
 
@@ -66,47 +90,66 @@ class TaskModel {
       'ID_Task': id,
       'W_j': hours,
       'Due_Date': dueDate,
-      'Local_Priority_Boost': localPriorityBoost,
+      'Priorita': priorita,
       'IsFixed': isFixed,
       'N_max_local_j': nMaxLocalJ,
-      'StartDateUserj': startDateUserJ, // Alias per StartDate_User_j richiesto dalla UI
+      'StartDateUserj': startDateUserJ,
+      'Deadline_j': deadlineJ,
+      'ID_Commessa': idCommessa,
+      'ID_Lavorazione': idLavorazione,
+      'N_Tecnici': nTecnici,
       'preferredStartDate': preferredStartDate?.toIso8601String().split('T')[0],
       'Travel_Time': travelTime,
       'Preemption_Lock': preemptionLock,
       'Max_Deviation_j': maxDeviationJ,
+      'Penalty_Delay': penaltyDelay,
+      'Penalty_Split': penaltySplit,
     };
   }
 
   /// Converte i minuti (wJ) in ore per l'algoritmo e i KPI
   double get hours => wJ / 60.0;
+  double get oreTot => hours;
 
   TaskModel copyWith({
     String? id,
     double? wJ,
     String? dueDate,
-    double? localPriorityBoost,
+    int? priorita,
     bool? isFixed,
     int? nMaxLocalJ,
     String? startDateUserJ,
+    String? deadlineJ,
+    String? idCommessa,
+    String? idLavorazione,
+    int? nTecnici,
     DateTime? preferredStartDate,
     double? travelTime,
     bool? preemptionLock,
     int? maxDeviationJ,
     bool? isManualModification,
+    double? penaltyDelay,
+    double? penaltySplit,
   }) {
     return TaskModel(
       id: id ?? this.id,
       wJ: wJ ?? this.wJ,
       dueDate: dueDate ?? this.dueDate,
-      localPriorityBoost: localPriorityBoost ?? this.localPriorityBoost,
+      priorita: priorita ?? this.priorita,
       isFixed: isFixed ?? this.isFixed,
       nMaxLocalJ: nMaxLocalJ ?? this.nMaxLocalJ,
       startDateUserJ: startDateUserJ ?? this.startDateUserJ,
+      deadlineJ: deadlineJ ?? this.deadlineJ,
+      idCommessa: idCommessa ?? this.idCommessa,
+      idLavorazione: idLavorazione ?? this.idLavorazione,
+      nTecnici: nTecnici ?? this.nTecnici,
       preferredStartDate: preferredStartDate ?? this.preferredStartDate,
       travelTime: travelTime ?? this.travelTime,
       preemptionLock: preemptionLock ?? this.preemptionLock,
       maxDeviationJ: maxDeviationJ ?? this.maxDeviationJ,
       isManualModification: isManualModification ?? this.isManualModification,
+      penaltyDelay: penaltyDelay ?? this.penaltyDelay,
+      penaltySplit: penaltySplit ?? this.penaltySplit,
     );
   }
 

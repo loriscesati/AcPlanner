@@ -91,7 +91,6 @@ class DataState extends ChangeNotifier {
   }
 
   /// Applica l'azione di drop validata al modello dati (Prompt 3B).
-  /// Applica l'azione di drop validata al modello dati (Prompt 3B).
   void applyDropAction({
     required String taskId,
     required DateTime targetDate,

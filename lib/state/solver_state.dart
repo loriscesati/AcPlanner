@@ -60,6 +60,13 @@ class SolverState extends ChangeNotifier {
   List<Map<String, dynamic>>? get formattedResults => _formattedResults;
   JobStatus get jobStatus => _jobStatus;
   bool get isSolverLocked => _isSolverLocked;
+
+  double getPianificate(String taskId) {
+    if (_schedule == null) return 0.0;
+    return _schedule!
+        .where((e) => e.taskId == taskId)
+        .fold(0.0, (sum, e) => sum + e.hours);
+  }
   String? get jobId => _currentJobId;
 
   // New Reactive KPI Getters
