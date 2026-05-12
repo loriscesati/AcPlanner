@@ -134,4 +134,106 @@ void main() {
       expect(day2A.spanCols, 3);
     });
   });
+
+  group('GanttLayoutEngine Edge Cases', () {
+    final engine = GanttLayoutEngine();
+
+    test('task con span=0 non occupa slot e non causa errori', () {
+      final result = engine.compute(
+        formattedResults: [
+          {'date': '2024-05-01', 'slots': []},
+        ],
+        nMax: 4,
+        absencesByDay: {},
+      );
+
+      final dayLayout = result.days[0];
+      expect(dayLayout.cells.length, equals(4));
+      // tutti i slot devono essere nullSlot
+      expect(dayLayout.cells.every((c) => c.taskId == null), isTrue);
+    });
+
+    test('Nmax=1 serializza tutte le task su slot unico', () {
+      final result = engine.compute(
+        formattedResults: [
+          {'date': '2024-05-01', 'slots': [[{'task_id': 'A'}]]},
+          {'date': '2024-05-02', 'slots': [[{'task_id': 'A'}]]},
+        ],
+        nMax: 1,
+        absencesByDay: {},
+      );
+
+      for (final dayLayout in result.days) {
+        expect(dayLayout.cells.length, equals(1));
+        expect(dayLayout.cells[0].taskId, equals('A'));
+      }
+    });
+
+    test('task che scompare lascia nullSlot nella sua colonna', () {
+      final result = engine.compute(
+        formattedResults: [
+          {'date': '2024-05-01', 'slots': [
+            [{'task_id': 'A'}],
+            [{'task_id': 'B'}],
+          ]},
+          {'date': '2024-05-02', 'slots': [
+            [], // A scompare
+            [{'task_id': 'B'}],
+          ]},
+        ],
+        nMax: 4,
+        absencesByDay: {},
+      );
+
+      final d1 = result.days[0];
+      final colA = d1.cells.indexWhere((c) => c.taskId == 'A');
+      expect(colA, equals(0));
+
+      final d2 = result.days[1];
+      expect(d2.cells.length, equals(4));
+      expect(d2.cells[colA].taskId, isNull);
+      expect(d2.cells.any((c) => c.taskId == 'B'), isTrue);
+    });
+
+    test('due task con span massimo non si sovrappongono', () {
+      final nMax = 4;
+      final result = engine.compute(
+        formattedResults: [
+          {'date': '2024-05-01', 'slots': [
+            [{'task_id': 'A'}],
+            [{'task_id': 'A'}],
+            [{'task_id': 'B'}],
+            [{'task_id': 'B'}],
+          ]},
+        ],
+        nMax: nMax,
+        absencesByDay: {},
+      );
+
+      final cells = result.days[0].cells;
+      expect(cells.length, equals(2));
+
+      final cellA = cells.firstWhere((c) => c.taskId == 'A');
+      final cellB = cells.firstWhere((c) => c.taskId == 'B');
+
+      expect(cellA.spanCols, 2);
+      expect(cellB.spanCols, 2);
+      expect(cellA.colIndex, 0);
+      expect(cellB.colIndex, 2);
+    });
+
+    test('giorno senza task produce tutti nullSlot', () {
+      final result = engine.compute(
+        formattedResults: [
+          {'date': '2024-05-01', 'slots': []},
+        ],
+        nMax: 4,
+        absencesByDay: {},
+      );
+
+      final cells = result.days[0].cells;
+      expect(cells.length, equals(4));
+      expect(cells.every((c) => c.taskId == null), isTrue);
+    });
+  });
 }
