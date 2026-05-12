@@ -7,8 +7,11 @@ import '../core/constants.dart';
 import '../core/app_logger.dart';
 
 class ApiService {
+  final http.Client _client;
   String _currentPort = AppConstants.backendPort.toString();
   String? _lastPayloadMd5;
+
+  ApiService({http.Client? client}) : _client = client ?? http.Client();
 
   String get baseUrl => "http://${AppConstants.backendHost}:$_currentPort";
   final Duration timeout = AppConstants.apiTimeout;
@@ -20,7 +23,7 @@ class ApiService {
 
   Future<Result<bool>> checkHealth() async {
     try {
-      final response = await http
+      final response = await _client
           .get(Uri.parse('$baseUrl/health'))
           .timeout(const Duration(seconds: 2));
       return Result.success(response.statusCode == 200);
@@ -60,7 +63,7 @@ class ApiService {
         '[OPTIMIZE_POST_START] source=$source taskCount=${tasks.length} payloadBytes=$payloadBytes',
       );
 
-      final response = await http
+      final response = await _client
           .post(
             Uri.parse(url),
             headers: {'Content-Type': 'application/json'},
@@ -126,7 +129,7 @@ class ApiService {
     final url = '$baseUrl/status/$jobId';
     _logRequest('GET', url);
     try {
-      final response = await http.get(Uri.parse(url)).timeout(timeout);
+      final response = await _client.get(Uri.parse(url)).timeout(timeout);
 
       if (response.statusCode == 200) {
         final body = json.decode(response.body);
