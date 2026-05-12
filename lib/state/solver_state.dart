@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import '../core/app_logger.dart';
 import '../services/api_service.dart';
 import '../models/planner_models.dart';
@@ -299,13 +298,13 @@ class SolverState extends ChangeNotifier {
   void lockSolver(String taskId) {
     assert(!_isSolverLocked, "Solver must be unlocked before locking");
     _isSolverLocked = true;
-    AppLogger.trace('SOLVER', '[DND_LOCK] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
+    AppLogger.info('SOLVER', '[DND_LOCK] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
     notifyListeners();
   }
 
   void unlockSolver(String reason) {
     _isSolverLocked = false;
-    AppLogger.trace('SOLVER', '[DND_UNLOCK] timestamp=${DateTime.now().toIso8601String()} reason=$reason');
+    AppLogger.info('SOLVER', '[DND_UNLOCK] timestamp=${DateTime.now().toIso8601String()} reason=$reason');
     notifyListeners();
   }
 
@@ -321,7 +320,7 @@ class SolverState extends ChangeNotifier {
     final effectiveTimeFence = _config!.timeFence ?? DateTime.now();
     final source = _config!.timeFence != null ? "config" : "fallback";
     final timeFenceStr = effectiveTimeFence.toIso8601String().split('T')[0];
-    AppLogger.trace('SOLVER', '[DND_TIMEFENCE_SOURCE] value=$timeFenceStr source=$source');
+    AppLogger.info('SOLVER', '[DND_TIMEFENCE_SOURCE] value=$timeFenceStr source=$source');
     
     AppLogger.trace('SOLVER', '[DND_VALIDATE] taskId=$taskId fromDate=${fromDate.toIso8601String().split('T')[0]} targetDate=${targetDate.toIso8601String().split('T')[0]} timeFence=$timeFenceStr');
 
@@ -518,17 +517,17 @@ class SolverState extends ChangeNotifier {
       displayProgress.value = 2.5;
 
       // 7. Log processing
-      AppLogger.trace('SOLVER', '[SOLVERSTATE_SET_PROCESSING] jobId=$jobId progress=2.5');
+      AppLogger.info('SOLVER', '[SOLVERSTATE_SET_PROCESSING] jobId=$jobId progress=2.5');
 
       assert(jobId != null && jobId.isNotEmpty, "jobId != null && jobId.isNotEmpty prima di aprire overlay");
       // 9. Log overlay open
-      AppLogger.trace('SOLVER', '[OPTIMIZATION_OVERLAY_OPEN] jobId=$jobId');
+      AppLogger.info('SOLVER', '[OPTIMIZATION_OVERLAY_OPEN] jobId=$jobId');
 
       assert(jobId != null && jobId.isNotEmpty, "jobId != null && jobId.isNotEmpty prima di startPolling");
       assert(_currentJobId == jobId, "currentJobId dello state == jobId al momento del polling");
       
       // 10. Avvia polling e 11. log [POLL_START]
-      AppLogger.trace('SOLVER', '[POLL_START] jobId=$jobId');
+      AppLogger.info('SOLVER', '[POLL_START] jobId=$jobId');
       return await _pollJobStatus(jobId!);
 
     } catch (e) {
@@ -547,10 +546,10 @@ class SolverState extends ChangeNotifier {
     
     int consecutiveUnchanged = 0;
     Map<String, dynamic>? lastResponse;
-    AppLogger.trace('SOLVER', '[SOLVERSTATE_SET_PROCESSING] previousStatus=$_jobStatus newJobId=$jobId');
+    AppLogger.info('SOLVER', '[SOLVERSTATE_SET_PROCESSING] previousStatus=$_jobStatus newJobId=$jobId');
     setJobStatus(JobStatus.processing);
 
-    AppLogger.trace('SOLVER', '[POLL_START] jobId=$jobId intervalMs=500'); // Initial delay is 500
+    AppLogger.info('SOLVER', '[POLL_START] jobId=$jobId intervalMs=500'); // Initial delay is 500
     bool isFirstTick = true;
 
     while (DateTime.now().difference(startTime).inSeconds < timeoutSeconds) {

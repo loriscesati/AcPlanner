@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import '../services/settings_service.dart';
 import '../models/planner_models.dart';
 import '../core/app_logger.dart';
@@ -87,7 +86,7 @@ class AppConfigState extends ChangeNotifier {
         final loadedConfig = SolverWeightsConfig.fromJson(decoded);
         
         if (loadedConfig.version < SolverWeightsConfig.currentVersion) {
-          AppLogger.info('CONFIG', "Versione obsoleta (${loadedConfig.version} < ${SolverWeightsConfig.currentVersion}), reset a default...");
+          AppLogger.warn('CONFIG', "Versione obsoleta (${loadedConfig.version} < ${SolverWeightsConfig.currentVersion}), reset a default...");
           _weightsConfig = SolverWeightsConfig.defaultConfig();
           _saveWeightsToConfig();
         } else {

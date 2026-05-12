@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import '../core/app_logger.dart';
 import '../services/gantt_layout_engine.dart';
 import 'solver_state.dart';
@@ -214,7 +213,7 @@ class LayoutState extends ChangeNotifier {
     }
 
     // [KPI_HEADER] summary
-    AppLogger.info('KPI_HEADER', 'totalCapacity=${capacitaTeorica.toStringAsFixed(2)} plannedHours=${orePianificate.toStringAsFixed(2)} saturationPct=${(_saturationPercentage * 100).toStringAsFixed(1)} completedProjects=$_completedProjectsCount totalProjects=$_totalProjectsCount progressMetric=${(_completionPercentage * 100).toStringAsFixed(1)}');
+    AppLogger.info('KPI', 'totalCapacity=${capacitaTeorica.toStringAsFixed(2)} plannedHours=${orePianificate.toStringAsFixed(2)} saturationPct=${(_saturationPercentage * 100).toStringAsFixed(1)} completedProjects=$_completedProjectsCount totalProjects=$_totalProjectsCount progressMetric=${(_completionPercentage * 100).toStringAsFixed(1)}');
   }
 
   double _calculateTheoreticalCapacity(DataState data, AppConfigState config) {
