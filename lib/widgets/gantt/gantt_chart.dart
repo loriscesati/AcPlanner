@@ -1,17 +1,17 @@
 import 'package:flutter/material.dart';
-import '../core/app_logger.dart';
+import '../../core/app_logger.dart';
 import 'package:provider/provider.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'dart:math' as math;
-import 'dnd_confirm_dialog.dart';
-import '../state/solver_state.dart';
-import '../state/data_state.dart';
-import '../services/gantt_layout_engine.dart';
-import 'resource_management_dialog.dart';
+import '../dnd_confirm_dialog.dart';
+import '../../state/solver_state.dart';
+import '../../state/data_state.dart';
+import 'gantt_layout_engine.dart';
+import '../dialogs/resource_management_dialog.dart';
 import 'gantt_tooltip.dart';
-import 'gantt/gantt_zoom_controls.dart';
-import 'gantt/gantt_special_cell.dart';
-import 'gantt/gantt_date_header.dart';
+import 'gantt_zoom_controls.dart';
+import 'gantt_special_cell.dart';
+import 'gantt_date_header.dart';
 import 'task_cell_content.dart';
 import 'gantt_cell_painters.dart';
 

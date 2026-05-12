@@ -1,6 +1,6 @@
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ac_planner/services/gantt_layout_engine.dart';
+import 'package:ac_planner/widgets/gantt/gantt_layout_engine.dart';
 
 void main() {
   group('GanttLayoutEngine Tests', () {

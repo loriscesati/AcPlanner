@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../state/app_config_state.dart';
-import '../models/planner_models.dart';
-import '../core/app_logger.dart';
-import 'solver_tuning_widgets.dart';
+import '../../state/app_config_state.dart';
+import '../../models/planner_models.dart';
+import '../../core/app_logger.dart';
+import '../shared/solver_tuning_widgets.dart';
 
 class SolverTuningDialog extends StatefulWidget {
   const SolverTuningDialog({super.key});

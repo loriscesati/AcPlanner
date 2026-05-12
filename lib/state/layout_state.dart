@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/app_logger.dart';
-import '../services/gantt_layout_engine.dart';
+import '../widgets/gantt/gantt_layout_engine.dart';
 import 'solver_state.dart';
 import 'data_state.dart';
 import 'app_config_state.dart';

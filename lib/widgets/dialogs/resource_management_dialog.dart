@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../models/planner_models.dart';
-import '../state/app_config_state.dart';
-import '../state/data_state.dart';
+import '../../models/planner_models.dart';
+import '../../state/app_config_state.dart';
+import '../../state/data_state.dart';
 import 'calendar_day_tile.dart';
 
 class ResourceManagementDialog extends StatefulWidget {

@@ -1,11 +1,11 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../state/solver_state.dart';
-import '../state/data_state.dart';
-import '../state/app_config_state.dart';
-import '../models/planner_models.dart';
-import '../theme.dart';
+import '../../state/solver_state.dart';
+import '../../state/data_state.dart';
+import '../../state/app_config_state.dart';
+import '../../models/planner_models.dart';
+import '../../theme.dart';
 
 part 'details_panel_builders.dart';
 

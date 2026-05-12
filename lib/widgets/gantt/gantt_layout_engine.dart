@@ -1,6 +1,6 @@
-import '../core/app_logger.dart';
-import '../models/planner_models.dart';
-import '../core/date_utils.dart';
+import '../../core/app_logger.dart';
+import '../../models/planner_models.dart';
+import '../../core/date_utils.dart';
 
 /// Modello per le assenze iniettate dal frontend.
 class AbsenceCell {

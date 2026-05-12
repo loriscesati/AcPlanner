@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../../services/gantt_layout_engine.dart';
+import 'gantt_layout_engine.dart';
 
 class GanttSpecialCell extends StatelessWidget {
   final GanttCellLayout layout;

@@ -1,10 +1,10 @@
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../state/layout_state.dart';
-import '../models/planner_models.dart';
-import '../state/data_state.dart';
-import '../theme.dart';
+import '../../state/layout_state.dart';
+import '../../models/planner_models.dart';
+import '../../state/data_state.dart';
+import '../../theme.dart';
 
 class GanttTaskTooltip extends StatefulWidget {
   final String taskId;

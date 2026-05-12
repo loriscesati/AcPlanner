@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../models/planner_models.dart';
+import '../../models/planner_models.dart';
 
 class StopSliderField extends StatelessWidget {
   final String label;

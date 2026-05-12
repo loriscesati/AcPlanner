@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../state/app_config_state.dart';
-import '../state/data_state.dart';
-import 'resource_management_dialog.dart';
-import 'solver_tuning_dialog.dart';
+import '../../state/app_config_state.dart';
+import '../../state/data_state.dart';
+import '../dialogs/resource_management_dialog.dart';
+import '../dialogs/solver_tuning_dialog.dart';
 
 part 'left_sidebar_builders.dart';
 

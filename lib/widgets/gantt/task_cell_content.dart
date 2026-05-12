@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../state/solver_state.dart';
-import '../state/layout_state.dart';
-import '../state/data_state.dart';
-import '../core/date_utils.dart';
+import '../../state/solver_state.dart';
+import '../../state/layout_state.dart';
+import '../../state/data_state.dart';
+import '../../core/date_utils.dart';
 import 'gantt_cell_painters.dart';
-import '../services/gantt_layout_engine.dart';
+import 'gantt_layout_engine.dart';
 
 class TaskCellContent extends StatefulWidget {
   final GanttCellLayout cell;
