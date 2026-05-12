@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../state/solver_state.dart';
+import '../state/data_state.dart';
+import '../state/app_config_state.dart';
 
 class AppHeader extends StatelessWidget {
   final bool isBackendRunning;
@@ -148,6 +152,33 @@ class _HeaderButton extends StatelessWidget {
           side: BorderSide(color: color.withValues(alpha: 0.2)),
         ),
       ),
+    );
+  }
+}
+
+class ResponsiveAppHeader extends StatelessWidget {
+  final VoidCallback onPickFile;
+  final VoidCallback onOptimize;
+
+  const ResponsiveAppHeader({
+    super.key,
+    required this.onPickFile,
+    required this.onOptimize,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer3<SolverState, DataState, AppConfigState>(
+      builder: (context, solver, data, config, child) {
+        final canOptimize = solver.lastError == null && data.isDataLoaded;
+        return AppHeader(
+          isBackendRunning: solver.isBackendRunning,
+          isOptimizing: solver.isOptimizing,
+          optimizationProgress: solver.rawProgress.value,
+          onPickFile: onPickFile,
+          onOptimize: canOptimize ? onOptimize : null,
+        );
+      },
     );
   }
 }

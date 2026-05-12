@@ -1,9 +1,6 @@
-import 'package:flutter/foundation.dart';
 import '../core/app_logger.dart';
 import '../models/planner_models.dart';
 import '../core/date_utils.dart';
-
-
 
 /// Modello per le assenze iniettate dal frontend.
 class AbsenceCell {
@@ -11,14 +8,18 @@ class AbsenceCell {
   final GanttCellType type;
   final String label;
 
-  AbsenceCell({
-    required this.techId,
-    required this.type,
-    required this.label,
-  });
+  AbsenceCell({required this.techId, required this.type, required this.label});
 }
 
-enum GanttCellType { task, nullSlot, absence, holiday, demo, companyClose, error }
+enum GanttCellType {
+  task,
+  nullSlot,
+  absence,
+  holiday,
+  demo,
+  companyClose,
+  error,
+}
 
 class GanttCellLayout {
   final int colIndex;
@@ -59,40 +60,33 @@ class GanttCellLayout {
     bool? isFirstDay,
     bool? isLastDay,
     bool? showCompletionBorder,
-  }) =>
-      GanttCellLayout(
-        colIndex: colIndex ?? this.colIndex,
-        spanCols: spanCols ?? this.spanCols,
-        type: type ?? this.type,
-        taskId: taskId ?? this.taskId,
-        hours: hours ?? this.hours,
-        techId: techId ?? this.techId,
-        absenceLabel: absenceLabel ?? this.absenceLabel,
-        errorMsg: errorMsg ?? this.errorMsg,
-        isFirstDay: isFirstDay ?? this.isFirstDay,
-        isLastDay: isLastDay ?? this.isLastDay,
-        showCompletionBorder: showCompletionBorder ?? this.showCompletionBorder,
-      );
+  }) => GanttCellLayout(
+    colIndex: colIndex ?? this.colIndex,
+    spanCols: spanCols ?? this.spanCols,
+    type: type ?? this.type,
+    taskId: taskId ?? this.taskId,
+    hours: hours ?? this.hours,
+    techId: techId ?? this.techId,
+    absenceLabel: absenceLabel ?? this.absenceLabel,
+    errorMsg: errorMsg ?? this.errorMsg,
+    isFirstDay: isFirstDay ?? this.isFirstDay,
+    isLastDay: isLastDay ?? this.isLastDay,
+    showCompletionBorder: showCompletionBorder ?? this.showCompletionBorder,
+  );
 }
 
 class GanttDayLayout {
   final DateTime date;
   final List<GanttCellLayout> cells; // lunghezza variabile (solo anchor cells)
 
-  GanttDayLayout({
-    required this.date,
-    required this.cells,
-  });
+  GanttDayLayout({required this.date, required this.cells});
 }
 
 class GanttLayoutResult {
   final List<GanttDayLayout> days;
   final int totalCols;
 
-  GanttLayoutResult({
-    required this.days,
-    required this.totalCols,
-  });
+  GanttLayoutResult({required this.days, required this.totalCols});
 }
 
 class GanttLayoutEngine {
@@ -107,13 +101,16 @@ class GanttLayoutEngine {
     for (final dayData in formattedResults) {
       final dateStr = dayData['date'] as String?;
       if (dateStr == null) continue;
-      
+
       final date = DateTime.parse(dateStr);
       final rawSlots = dayData['slots'] as List?;
       final List slots = rawSlots ?? [];
 
       if (slots.length > nMax) {
-        AppLogger.warn('GANTT', "slots.length (${slots.length}) > nMax ($nMax) on $dateStr. Truncating.");
+        AppLogger.warn(
+          'GANTT',
+          "slots.length (${slots.length}) > nMax ($nMax) on $dateStr. Truncating.",
+        );
       }
 
       final List<GanttCellLayout> cells = [];
@@ -123,7 +120,7 @@ class GanttLayoutEngine {
       for (int i = 0; i < nMax; i++) {
         // Defensive Indexing (Padding)
         final slotData = i < slots.length ? slots[i] : null;
-        
+
         if (slotData != null && slotData is List && slotData.isNotEmpty) {
           // Lane i ha dei task
           for (final taskObj in slotData) {
@@ -134,45 +131,53 @@ class GanttLayoutEngine {
 
             if (tid == null && hours > 0) {
               // Task malformato: ID nullo ma ore presenti
-              cells.add(GanttCellLayout(
-                colIndex: i,
-                spanCols: 1,
-                type: GanttCellType.error,
-                errorMsg: "ID Task mancante",
-                hours: hours,
-              ));
+              cells.add(
+                GanttCellLayout(
+                  colIndex: i,
+                  spanCols: 1,
+                  type: GanttCellType.error,
+                  errorMsg: "ID Task mancante",
+                  hours: hours,
+                ),
+              );
               continue;
             }
 
-            cells.add(GanttCellLayout(
-              colIndex: i,
-              spanCols: 1,
-              type: tid == null ? GanttCellType.nullSlot : GanttCellType.task,
-              taskId: tid,
-              hours: hours,
-              techId: techId,
-              isFirstDay: false, 
-              isLastDay: false, 
-              showCompletionBorder: isTaskCompleted,
-            ));
+            cells.add(
+              GanttCellLayout(
+                colIndex: i,
+                spanCols: 1,
+                type: tid == null ? GanttCellType.nullSlot : GanttCellType.task,
+                taskId: tid,
+                hours: hours,
+                techId: techId,
+                isFirstDay: false,
+                isLastDay: false,
+                showCompletionBorder: isTaskCompleted,
+              ),
+            );
           }
         } else {
           // Lane i è vuota (Null o assenza)
           if (absenceIdx < dayAbsences.length) {
             final abs = dayAbsences[absenceIdx++];
-            cells.add(GanttCellLayout(
-              colIndex: i,
-              spanCols: 1,
-              type: abs.type,
-              techId: abs.techId,
-              absenceLabel: abs.label,
-            ));
+            cells.add(
+              GanttCellLayout(
+                colIndex: i,
+                spanCols: 1,
+                type: abs.type,
+                techId: abs.techId,
+                absenceLabel: abs.label,
+              ),
+            );
           } else {
-            cells.add(GanttCellLayout(
-              colIndex: i,
-              spanCols: 1,
-              type: GanttCellType.nullSlot,
-            ));
+            cells.add(
+              GanttCellLayout(
+                colIndex: i,
+                spanCols: 1,
+                type: GanttCellType.nullSlot,
+              ),
+            );
           }
         }
       }
@@ -182,9 +187,9 @@ class GanttLayoutEngine {
       // STEP 6: Ottimizzazione spanCols per task contigui (Span Merging)
       final List<GanttCellLayout> mergedCells = [];
       for (final cell in cells) {
-        if (mergedCells.isEmpty || 
-            cell.type != GanttCellType.task || 
-            cell.taskId == null || 
+        if (mergedCells.isEmpty ||
+            cell.type != GanttCellType.task ||
+            cell.taskId == null ||
             cell.taskId != mergedCells.last.taskId) {
           mergedCells.add(cell);
         } else {
@@ -203,9 +208,14 @@ class GanttLayoutEngine {
       for (final c in mergedCells) {
         totalSpanCols += c.spanCols;
       }
-      assert(totalSpanCols == nMax, 'Total spanCols ($totalSpanCols) must be equal to nMax ($nMax)');
+      assert(
+        totalSpanCols == nMax,
+        'Total spanCols ($totalSpanCols) must be equal to nMax ($nMax)',
+      );
 
-      final logStr = mergedCells.map((c) => '${c.taskId ?? c.type.name}x${c.spanCols}').join(', ');
+      final logStr = mergedCells
+          .map((c) => '${c.taskId ?? c.type.name}x${c.spanCols}')
+          .join(', ');
       AppLogger.trace('GANTT', 'MERGE day=$dateStr: [$logStr]');
 
       days.add(GanttDayLayout(date: date, cells: mergedCells));
@@ -264,10 +274,7 @@ class GanttLayoutEngine {
       }
     }
 
-    return GanttLayoutResult(
-      days: days,
-      totalCols: nMax,
-    );
+    return GanttLayoutResult(days: days, totalCols: nMax);
   }
 
   // Public: used by gantt_chart.dart
@@ -282,7 +289,7 @@ class GanttLayoutEngine {
 
     if (isClosed && !hasTasks) return false;
     if (isWeekend && !hasTasks) return false;
-    
+
     return true;
   }
 
@@ -296,11 +303,12 @@ class GanttLayoutEngine {
   }) {
     final days = layoutResult.days;
     if (tapRow < 0 || tapRow >= days.length) return {};
-    
+
     final day = days[tapRow];
     final cell = day.cells.firstWhere(
       (c) => c.colIndex <= tapCol && c.colIndex + c.spanCols > tapCol,
-      orElse: () => GanttCellLayout(colIndex: -1, spanCols: 0, type: GanttCellType.error),
+      orElse: () =>
+          GanttCellLayout(colIndex: -1, spanCols: 0, type: GanttCellType.error),
     );
 
     if (cell.taskId == null) return {};
@@ -309,17 +317,22 @@ class GanttLayoutEngine {
     // Find task for business rules
     final baseId = taskId.normalizedTaskId;
     final task = tasks.firstWhere(
-      (t) => t.id == baseId, 
-      orElse: () => tasks.firstWhere((t) => t.id == taskId, orElse: () => TaskModel(id: taskId, wJ: 0))
+      (t) => t.id == baseId,
+      orElse: () => tasks.firstWhere(
+        (t) => t.id == taskId,
+        orElse: () => TaskModel(id: taskId, wJ: 0),
+      ),
     );
-    
+
     // No-Gap active if PreemptionLock=true OR Wj >= 48h
     final bool noGapActive = task.preemptionLock || task.hours >= 48.0;
 
     // Map days with task
     final Map<int, List<GanttCellLayout>> taskDayMap = {};
     for (int i = 0; i < days.length; i++) {
-      final matchingCells = days[i].cells.where((c) => c.taskId == taskId).toList();
+      final matchingCells = days[i].cells
+          .where((c) => c.taskId == taskId)
+          .toList();
       if (matchingCells.isNotEmpty) {
         taskDayMap[i] = matchingCells;
       }

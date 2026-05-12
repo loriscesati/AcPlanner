@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import '../core/app_logger.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'dart:math' as math;
-import 'package:ac_planner/theme.dart';
 import 'dnd_confirm_dialog.dart';
 import '../state/solver_state.dart';
 import '../state/data_state.dart';
@@ -56,7 +54,7 @@ class GanttChart extends StatefulWidget {
 class _GanttChartState extends State<GanttChart> {
   late final ScrollController _verticalController = ScrollController();
   late final ScrollController _horizontalController = ScrollController();
-  
+
   late int _visibleColumns;
   static const double rowHeight = 48.0;
 
@@ -80,42 +78,60 @@ class _GanttChartState extends State<GanttChart> {
 
   /// Selects a single task cell and logs the action.
   void _selectCell(String taskId, DateTime date, int colIndex) {
-    assert(colIndex >= 0 && colIndex < widget.layout.totalCols,
-        'colIndex ($colIndex) must be in [0, ${widget.layout.totalCols - 1}]');
+    assert(
+      colIndex >= 0 && colIndex < widget.layout.totalCols,
+      'colIndex ($colIndex) must be in [0, ${widget.layout.totalCols - 1}]',
+    );
     final newSelection = GanttCellSelected(
       taskId: taskId,
       date: date,
       colIndex: colIndex,
     );
-    if (_selectedCells.length == 1 && _selectedCells.first == newSelection) return;
+    if (_selectedCells.length == 1 && _selectedCells.first == newSelection)
+      return;
     setState(() {
       _selectedCells = {
-        GanttCellSelected(taskId: taskId, date: date, colIndex: colIndex)
+        GanttCellSelected(taskId: taskId, date: date, colIndex: colIndex),
       };
       _selectionScope = SelectionScope.single;
     });
-    AppLogger.trace('GANTT', '[CELL_SELECT] taskId=$taskId date=${date.toIso8601String().split('T')[0]} colIndex=$colIndex action=selected');
+    AppLogger.trace(
+      'GANTT',
+      '[CELL_SELECT] taskId=$taskId date=${date.toIso8601String().split('T')[0]} colIndex=$colIndex action=selected',
+    );
   }
 
   /// Selects all slots of the same taskId on the same day (block selection).
   /// [colIndex] is the anchor column, [spanCols] is the merged span width.
-  void _selectBlockDay(String taskId, DateTime date, int colIndex, int spanCols) {
+  void _selectBlockDay(
+    String taskId,
+    DateTime date,
+    int colIndex,
+    int spanCols,
+  ) {
     final Set<GanttCellSelected> block = {};
     for (int i = 0; i < spanCols; i++) {
       final idx = colIndex + i;
-      assert(idx >= 0 && idx < widget.layout.totalCols,
-          'slot index ($idx) must be in [0, ${widget.layout.totalCols - 1}]');
+      assert(
+        idx >= 0 && idx < widget.layout.totalCols,
+        'slot index ($idx) must be in [0, ${widget.layout.totalCols - 1}]',
+      );
       block.add(GanttCellSelected(taskId: taskId, date: date, colIndex: idx));
     }
     // Assert: all belong to same taskId and date
-    assert(block.every((c) => c.taskId == taskId && c.date == date),
-        'All block-selected cells must share the same taskId and date');
+    assert(
+      block.every((c) => c.taskId == taskId && c.date == date),
+      'All block-selected cells must share the same taskId and date',
+    );
     setState(() {
       _selectedCells = block;
       _selectionScope = SelectionScope.day;
     });
     final slots = block.map((c) => c.colIndex).toList()..sort();
-    AppLogger.trace('GANTT', '[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots');
+    AppLogger.trace(
+      'GANTT',
+      '[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots',
+    );
   }
 
   /// Selects all cells of [taskId] across days (cross-day block).
@@ -134,14 +150,20 @@ class _GanttChartState extends State<GanttChart> {
     // Recuperiamo il taskId dal primo elemento per creare gli oggetti GanttCellSelected
     final first = selection.first;
     final day = widget.layout.days[first.$1];
-    final cell = day.cells.firstWhere((c) => c.colIndex <= first.$2 && c.colIndex + c.spanCols > first.$2);
+    final cell = day.cells.firstWhere(
+      (c) => c.colIndex <= first.$2 && c.colIndex + c.spanCols > first.$2,
+    );
     final taskId = cell.taskId!;
 
-    final Set<GanttCellSelected> block = selection.map((pair) => GanttCellSelected(
-      taskId: taskId,
-      date: widget.layout.days[pair.$1].date,
-      colIndex: pair.$2,
-    )).toSet();
+    final Set<GanttCellSelected> block = selection
+        .map(
+          (pair) => GanttCellSelected(
+            taskId: taskId,
+            date: widget.layout.days[pair.$1].date,
+            colIndex: pair.$2,
+          ),
+        )
+        .toSet();
 
     setState(() {
       _selectedCells = block;
@@ -149,13 +171,14 @@ class _GanttChartState extends State<GanttChart> {
     });
   }
 
-
-
   /// Clears the current cell selection and logs the action.
   void _clearSelection() {
     if (_selectedCells.isEmpty) return; // Nothing to clear
     setState(() => _selectedCells = {});
-    AppLogger.trace('GANTT', '[CELL_SELECT] taskId=null date=null colIndex=null action=cleared');
+    AppLogger.trace(
+      'GANTT',
+      '[CELL_SELECT] taskId=null date=null colIndex=null action=cleared',
+    );
   }
 
   void _handleZoomIn() {
@@ -188,8 +211,12 @@ class _GanttChartState extends State<GanttChart> {
         return Stack(
           children: [
             TableView.builder(
-              verticalDetails: ScrollableDetails.vertical(controller: _verticalController),
-              horizontalDetails: ScrollableDetails.horizontal(controller: _horizontalController),
+              verticalDetails: ScrollableDetails.vertical(
+                controller: _verticalController,
+              ),
+              horizontalDetails: ScrollableDetails.horizontal(
+                controller: _horizontalController,
+              ),
               columnCount: widget.layout.totalCols + 1,
               rowCount: widget.layout.days.length + 1,
               pinnedColumnCount: 1,
@@ -199,12 +226,14 @@ class _GanttChartState extends State<GanttChart> {
                   return const TableSpan(
                     extent: FixedTableSpanExtent(dateColWidth),
                     foregroundDecoration: TableSpanDecoration(
-                      border: TableSpanBorder(trailing: BorderSide(color: Colors.black12)),
+                      border: TableSpanBorder(
+                        trailing: BorderSide(color: Colors.black12),
+                      ),
                     ),
                   );
                 }
-                
-                // In realtà TableSpan è per l'intera colonna. 
+
+                // In realtà TableSpan è per l'intera colonna.
                 // Ma i giorni cambiano per riga, non per colonna!
                 // Ah, aspetta. Il Gantt di AcPlanner ha le DATE sulle RIGHE (vicinity.row) e i TECNICI sulle COLONNE (vicinity.column).
                 // Quindi la larghezza weekend deve essere applicata alle RIGHE? No, la larghezza è della colonna (tecnico).
@@ -213,16 +242,18 @@ class _GanttChartState extends State<GanttChart> {
                 // vicinity.row == 0 -> Header Tecnici
                 // vicinity.column == 0 -> Header Date
                 // Quindi le DATE sono le RIGHE.
-                // Allora l'utente ha chiesto "larghezza_weekend = larghezza_giorno_lavorativo * 0.7" 
+                // Allora l'utente ha chiesto "larghezza_weekend = larghezza_giorno_lavorativo * 0.7"
                 // ma probabilmente intendeva l'ALTEZZA della riga se le date sono righe.
                 // O forse ha confuso riga/colonna.
                 // Vediamo: "Le colonne dei weekend possono essere leggermente più strette".
                 // Se le date fossero colonne, allora ok. Ma qui le date sono righe.
-                
+
                 return TableSpan(
                   extent: FixedTableSpanExtent(colWidth),
                   foregroundDecoration: const TableSpanDecoration(
-                    border: TableSpanBorder(trailing: BorderSide(color: Colors.black12)),
+                    border: TableSpanBorder(
+                      trailing: BorderSide(color: Colors.black12),
+                    ),
                   ),
                 );
               },
@@ -231,37 +262,51 @@ class _GanttChartState extends State<GanttChart> {
                   return const TableSpan(
                     extent: FixedTableSpanExtent(headerHeight),
                     foregroundDecoration: TableSpanDecoration(
-                      border: TableSpanBorder(trailing: BorderSide(color: Colors.black12)),
+                      border: TableSpanBorder(
+                        trailing: BorderSide(color: Colors.black12),
+                      ),
                     ),
                   );
                 }
                 final date = widget.layout.days[index - 1].date;
                 final isWeekend = date.weekday >= 6;
                 final data = context.read<DataState>();
-                final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
+                final mod =
+                    data.modifiers[DateTime(date.year, date.month, date.day)];
                 final hasOvertime = mod?.straordinario != null;
-                
+
                 double height = rowHeight;
                 if (isWeekend && !hasOvertime) {
-                  height = rowHeight * 0.8; // Leggermente più bassa se weekend vuoto
+                  height =
+                      rowHeight * 0.8; // Leggermente più bassa se weekend vuoto
                 }
 
                 return TableSpan(
                   extent: FixedTableSpanExtent(height),
                   foregroundDecoration: const TableSpanDecoration(
-                    border: TableSpanBorder(trailing: BorderSide(color: Colors.black12)),
+                    border: TableSpanBorder(
+                      trailing: BorderSide(color: Colors.black12),
+                    ),
                   ),
                 );
               },
               cellBuilder: (context, vicinity) {
                 // Header Angolo
                 if (vicinity.row == 0 && vicinity.column == 0) {
-                  return TableViewCell(child: _buildHeaderCell("", isHeader: true));
+                  return TableViewCell(
+                    child: _buildHeaderCell("", isHeader: true),
+                  );
                 }
-                
+
                 // Header Tecnici (Riga 0)
                 if (vicinity.row == 0) {
-                  return TableViewCell(child: _buildHeaderCell("Tek. ${vicinity.column}", isHeader: true, colIndex: vicinity.column));
+                  return TableViewCell(
+                    child: _buildHeaderCell(
+                      "Tek. ${vicinity.column}",
+                      isHeader: true,
+                      colIndex: vicinity.column,
+                    ),
+                  );
                 }
 
                 final dayLayout = widget.layout.days[vicinity.row - 1];
@@ -272,7 +317,7 @@ class _GanttChartState extends State<GanttChart> {
                         final data = details.data;
                         final taskId = data['taskId'] as String;
                         final fromDate = data['fromDate'] as DateTime;
-                                            final solver = context.read<SolverState>();
+                        final solver = context.read<SolverState>();
                         final error = solver.validateAndProcessDrop(
                           taskId: taskId,
                           fromDate: fromDate,
@@ -282,7 +327,10 @@ class _GanttChartState extends State<GanttChart> {
 
                         if (_hoveredDate != dayLayout.date) {
                           setState(() => _hoveredDate = dayLayout.date);
-                          AppLogger.trace('GANTT', '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
+                          AppLogger.trace(
+                            'GANTT',
+                            '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}',
+                          );
                         }
                         return isValid;
                       },
@@ -292,7 +340,7 @@ class _GanttChartState extends State<GanttChart> {
                         final data = details.data;
                         final taskId = data['taskId'] as String;
                         final fromDate = data['fromDate'] as DateTime;
-                        
+
                         final solver = context.read<SolverState>();
                         final error = solver.validateAndProcessDrop(
                           taskId: taskId,
@@ -302,10 +350,13 @@ class _GanttChartState extends State<GanttChart> {
 
                         if (error == null) {
                           final dataState = context.read<DataState>();
-                          
+
                           // Assert: dialog non compare mai se isSolverLocked == false
-                          assert(solver.isSolverLocked, "Solver must be locked before opening DND dialog");
-                          
+                          assert(
+                            solver.isSolverLocked,
+                            "Solver must be locked before opening DND dialog",
+                          );
+
                           showDialog<DndConfirmResult>(
                             context: context,
                             barrierDismissible: false,
@@ -319,18 +370,22 @@ class _GanttChartState extends State<GanttChart> {
                               solver.unlockSolver("cancelled");
                               return;
                             }
-                            
+
                             // Procedi all'aggiornamento (Step 3B)
                             // Per ora logghiamo solo l'intento come richiesto
-                            AppLogger.trace('GANTT', '[DND_EDIT_PREVIEW] taskId=$taskId targetDate=${result.targetDate} mode=${result.mode}');
-                            
+                            AppLogger.trace(
+                              'GANTT',
+                              '[DND_EDIT_PREVIEW] taskId=$taskId targetDate=${result.targetDate} mode=${result.mode}',
+                            );
+
                             solver.unlockSolver("confirmed");
                             dataState.applyDropAction(
                               taskId: taskId,
                               targetDate: dayLayout.date,
-                              isHardConstraint: result.mode == DndConfirmMode.hard,
+                              isHardConstraint:
+                                  result.mode == DndConfirmMode.hard,
                             );
-                            
+
                             // Garantiamo che lo state sia propagato prima del build del payload
                             Future.microtask(() {
                               if (mounted) {
@@ -350,7 +405,8 @@ class _GanttChartState extends State<GanttChart> {
                           );
                         }
                       },
-                      builder: (context, candidateData, rejectedData) => _buildDateCell(dayLayout.date, vicinity.row),
+                      builder: (context, candidateData, rejectedData) =>
+                          _buildDateCell(dayLayout.date, vicinity.row),
                     ),
                   );
                 }
@@ -362,17 +418,44 @@ class _GanttChartState extends State<GanttChart> {
                 if (cell != null && cell.colIndex == vicinity.column - 1) {
                   switch (cell.type) {
                     case GanttCellType.task:
-                      final isSelected = _isCellSelected(cell.taskId, dayLayout.date, cell.colIndex);
-                      Widget task = buildTaskCell(cell, colWidth, rowHeight,
-                        onCellSelected: () => _selectCell(cell.taskId!, dayLayout.date, cell.colIndex),
-                        onBlockSelected: () => _selectBlockDay(cell.taskId!, dayLayout.date, cell.colIndex, cell.spanCols),
-                        onBlockCrossSelected: () => _selectBlockCross(vicinity.row, vicinity.column - 1),
+                      final isSelected = _isCellSelected(
+                        cell.taskId,
+                        dayLayout.date,
+                        cell.colIndex,
                       );
-                      
-                      task = _wrapWithSelection(child: task, isSelected: isSelected);
-                      
+                      Widget task = buildTaskCell(
+                        cell,
+                        colWidth,
+                        rowHeight,
+                        onCellSelected: () => _selectCell(
+                          cell.taskId!,
+                          dayLayout.date,
+                          cell.colIndex,
+                        ),
+                        onBlockSelected: () => _selectBlockDay(
+                          cell.taskId!,
+                          dayLayout.date,
+                          cell.colIndex,
+                          cell.spanCols,
+                        ),
+                        onBlockCrossSelected: () => _selectBlockCross(
+                          vicinity.row,
+                          vicinity.column - 1,
+                        ),
+                      );
+
+                      task = _wrapWithSelection(
+                        child: task,
+                        isSelected: isSelected,
+                      );
+
                       if (isSelected) {
-                        task = _wrapWithDraggable(task, cell, dayLayout.date, colWidth);
+                        task = _wrapWithDraggable(
+                          task,
+                          cell,
+                          dayLayout.date,
+                          colWidth,
+                        );
                         if (_isDragging) {
                           task = Opacity(opacity: 0.4, child: task);
                         }
@@ -401,14 +484,20 @@ class _GanttChartState extends State<GanttChart> {
                 }
 
                 return TableViewCell(
-                  columnMergeStart: cell != null && cell.colIndex == vicinity.column - 1 ? cell.colIndex + 1 : null,
-                  columnMergeSpan: cell != null && cell.colIndex == vicinity.column - 1 ? cell.spanCols : null,
+                  columnMergeStart:
+                      cell != null && cell.colIndex == vicinity.column - 1
+                      ? cell.colIndex + 1
+                      : null,
+                  columnMergeSpan:
+                      cell != null && cell.colIndex == vicinity.column - 1
+                      ? cell.spanCols
+                      : null,
                   child: DragTarget<Map<String, dynamic>>(
                     onWillAcceptWithDetails: (details) {
                       final data = details.data;
                       final taskId = data['taskId'] as String;
                       final fromDate = data['fromDate'] as DateTime;
-                      
+
                       final solver = context.read<SolverState>();
                       final error = solver.validateAndProcessDrop(
                         taskId: taskId,
@@ -419,7 +508,10 @@ class _GanttChartState extends State<GanttChart> {
 
                       if (_hoveredDate != dayLayout.date) {
                         setState(() => _hoveredDate = dayLayout.date);
-                        AppLogger.trace('GANTT', '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
+                        AppLogger.trace(
+                          'GANTT',
+                          '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}',
+                        );
                       }
                       return isValid;
                     },
@@ -429,7 +521,7 @@ class _GanttChartState extends State<GanttChart> {
                       final data = details.data;
                       final taskId = data['taskId'] as String;
                       final fromDate = data['fromDate'] as DateTime;
-                      
+
                       final solver = context.read<SolverState>();
                       final error = solver.validateAndProcessDrop(
                         taskId: taskId,
@@ -439,9 +531,12 @@ class _GanttChartState extends State<GanttChart> {
 
                       if (error == null) {
                         final dataState = context.read<DataState>();
-                        
+
                         // Assert: dialog non compare mai se isSolverLocked == false
-                        assert(solver.isSolverLocked, "Solver must be locked before opening DND dialog");
+                        assert(
+                          solver.isSolverLocked,
+                          "Solver must be locked before opening DND dialog",
+                        );
 
                         showDialog<DndConfirmResult>(
                           context: context,
@@ -456,14 +551,15 @@ class _GanttChartState extends State<GanttChart> {
                             solver.unlockSolver("cancelled");
                             return;
                           }
-                          
+
                           solver.unlockSolver("confirmed");
                           dataState.applyDropAction(
                             taskId: taskId,
                             targetDate: dayLayout.date,
-                            isHardConstraint: result.mode == DndConfirmMode.hard,
+                            isHardConstraint:
+                                result.mode == DndConfirmMode.hard,
                           );
-                          
+
                           // Garantiamo che lo state sia propagato prima del build del payload
                           Future.microtask(() {
                             if (mounted) {
@@ -483,7 +579,8 @@ class _GanttChartState extends State<GanttChart> {
                         );
                       }
                     },
-                    builder: (context, candidateData, rejectedData) => cellWidget ?? const SizedBox.expand(),
+                    builder: (context, candidateData, rejectedData) =>
+                        cellWidget ?? const SizedBox.expand(),
                   ),
                 );
               },
@@ -522,14 +619,17 @@ class _GanttChartState extends State<GanttChart> {
               color: Colors.red[300]!.withValues(alpha: 0.3),
             ),
             child: Center(
-              child: Icon(Icons.warning_amber_rounded, color: Colors.red[700], size: 16),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                color: Colors.red[700],
+                size: 16,
+              ),
             ),
           ),
         ),
       ),
     );
   }
-
 
   Widget _buildHeaderCell(String text, {bool isHeader = false, int? colIndex}) {
     return Container(
@@ -558,7 +658,8 @@ class _GanttChartState extends State<GanttChart> {
 
   Widget _buildDateCell(DateTime date, int rowIndex) {
     final data = context.watch<DataState>();
-    final isHovered = _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
+    final isHovered =
+        _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
 
     return GanttDateHeader(
       date: date,
@@ -578,11 +679,15 @@ class _GanttChartState extends State<GanttChart> {
 
     Color bgColor;
     if (_hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date)) {
-      bgColor = Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.2);
+      bgColor = Theme.of(
+        context,
+      ).colorScheme.primaryContainer.withValues(alpha: 0.2);
     } else if ((isWeekend || isClosed) && !hasOvertime) {
       bgColor = const Color(0xFFF5F5F5); // Grigio weekend "spento"
     } else {
-      bgColor = rowIndex.isEven ? const Color(0xFFF8F8F8) : const Color(0xFFF2F2F2);
+      bgColor = rowIndex.isEven
+          ? const Color(0xFFF8F8F8)
+          : const Color(0xFFF2F2F2);
     }
 
     return GestureDetector(
@@ -596,7 +701,11 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  Widget _buildSpecialCell(GanttCellLayout layout, double colWidth, int rowIndex) {
+  Widget _buildSpecialCell(
+    GanttCellLayout layout,
+    double colWidth,
+    int rowIndex,
+  ) {
     final date = widget.layout.days[rowIndex - 1].date;
     final isWeekend = date.weekday >= 6;
     final data = context.read<DataState>();
@@ -608,7 +717,8 @@ class _GanttChartState extends State<GanttChart> {
       return _buildEmptyCell(rowIndex, date);
     }
 
-    final isHoveredRow = _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
+    final isHoveredRow =
+        _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
 
     return GanttSpecialCell(
       layout: layout,
@@ -616,7 +726,6 @@ class _GanttChartState extends State<GanttChart> {
       isHovered: isHoveredRow,
     );
   }
-
 
   void _showUnavailabilityDialog(DateTime date) {
     showDialog(
@@ -629,7 +738,7 @@ class _GanttChartState extends State<GanttChart> {
     for (final cell in day.cells) {
       if (cell.colIndex == colIndex) return cell;
       // Se la colonna è coperta da uno span, ritorna la cella anchor
-      if (cell.colIndex < colIndex && 
+      if (cell.colIndex < colIndex &&
           cell.colIndex + cell.spanCols > colIndex) {
         return cell;
       }
@@ -638,16 +747,23 @@ class _GanttChartState extends State<GanttChart> {
   }
 
   /// Wraps a widget with Draggable functionality for task cells.
-  Widget _wrapWithDraggable(Widget child, GanttCellLayout cell, DateTime date, double colWidth) {
+  Widget _wrapWithDraggable(
+    Widget child,
+    GanttCellLayout cell,
+    DateTime date,
+    double colWidth,
+  ) {
     if (_selectedCells.isEmpty) return child;
-    
+
     // Check if THIS cell is part of the current selection
-    final isPart = _selectedCells.any((s) => s.taskId == cell.taskId && s.date == date);
+    final isPart = _selectedCells.any(
+      (s) => s.taskId == cell.taskId && s.date == date,
+    );
     if (!isPart) return child;
 
     return Draggable<Map<String, dynamic>>(
       data: {
-        'taskId': cell.taskId, 
+        'taskId': cell.taskId,
         'fromDate': date,
         'scope': _selectionScope.name,
         'cellCount': _selectedCells.length,
@@ -655,8 +771,16 @@ class _GanttChartState extends State<GanttChart> {
       onDragStarted: () {
         setState(() => _isDragging = true);
         context.read<SolverState>().lockSolver(cell.taskId!);
-        final dates = _selectedCells.map((s) => s.date.toIso8601String().split('T')[0]).toSet().toList()..sort();
-        AppLogger.trace('GANTT', '[DND_DRAG_START] taskId=${cell.taskId} selectionScope=${_selectionScope.name} fromDate=${date.toIso8601String().split('T')[0]} selectedDays=$dates cellCount=${_selectedCells.length}');
+        final dates =
+            _selectedCells
+                .map((s) => s.date.toIso8601String().split('T')[0])
+                .toSet()
+                .toList()
+              ..sort();
+        AppLogger.trace(
+          'GANTT',
+          '[DND_DRAG_START] taskId=${cell.taskId} selectionScope=${_selectionScope.name} fromDate=${date.toIso8601String().split('T')[0]} selectedDays=$dates cellCount=${_selectedCells.length}',
+        );
       },
       onDragEnd: (details) {
         final solver = context.read<SolverState>();
@@ -667,7 +791,10 @@ class _GanttChartState extends State<GanttChart> {
         if (!details.wasAccepted) {
           solver.unlockSolver("cancelled");
         }
-        AppLogger.trace('GANTT', '[DND_DRAG_END] taskId=${cell.taskId} fromDate=${date.toIso8601String().split('T')[0]} targetDate=${_hoveredDate?.toIso8601String().split('T')[0]} dropped=${details.wasAccepted}');
+        AppLogger.trace(
+          'GANTT',
+          '[DND_DRAG_END] taskId=${cell.taskId} fromDate=${date.toIso8601String().split('T')[0]} targetDate=${_hoveredDate?.toIso8601String().split('T')[0]} dropped=${details.wasAccepted}',
+        );
       },
       feedback: Opacity(
         opacity: 0.6,
@@ -699,7 +826,10 @@ class _GanttChartState extends State<GanttChart> {
             const SizedBox(width: 8),
             Text(
               "${cell.taskId} (${_selectedCells.length} blocchi)",
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ],
         ),
@@ -719,10 +849,7 @@ class _GanttChartState extends State<GanttChart> {
 
   /// Wraps a task cell widget with a selection highlight border.
   /// Uses the app's existing [ColorScheme.secondary] for the highlight.
-  Widget _wrapWithSelection({
-    required Widget child,
-    required bool isSelected,
-  }) {
+  Widget _wrapWithSelection({required Widget child, required bool isSelected}) {
     if (!isSelected) return child;
     final highlightColor = Theme.of(context).colorScheme.secondary;
     return Container(
@@ -734,21 +861,26 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  Widget buildTaskCell(GanttCellLayout cell, double colWidth, double rowHeight, {
+  Widget buildTaskCell(
+    GanttCellLayout cell,
+    double colWidth,
+    double rowHeight, {
     VoidCallback? onCellSelected,
     VoidCallback? onBlockSelected,
     VoidCallback? onBlockCrossSelected,
   }) {
-    final dayLayout = widget.layout.days[widget.layout.days.indexWhere((d) => d.cells.contains(cell))];
+    final dayLayout = widget
+        .layout
+        .days[widget.layout.days.indexWhere((d) => d.cells.contains(cell))];
     return GanttTaskTooltip(
       taskId: cell.taskId!,
       date: dayLayout.date,
       dayHours: cell.hours ?? 0,
       dayTechs: cell.spanCols,
       child: _TaskCellContent(
-        cell: cell, 
+        cell: cell,
         date: dayLayout.date,
-        colWidth: colWidth, 
+        colWidth: colWidth,
         rowHeight: rowHeight,
         onCellSelected: onCellSelected,
         onBlockSelected: onBlockSelected,
@@ -789,21 +921,32 @@ class _TaskCellContentState extends State<_TaskCellContent> {
     final cell = widget.cell;
     final layout = context.read<LayoutState>();
     final baseId = cell.taskId!.normalizedTaskId;
-    final project = layout.projects.cast<ProjectDetail?>().firstWhere((p) => p?.id == baseId, orElse: () => null);
-    
-    final taskColor = taskColorFromId(cell.taskId!, Theme.of(context).colorScheme);
-    
+    final project = layout.projects.cast<ProjectDetail?>().firstWhere(
+      (p) => p?.id == baseId,
+      orElse: () => null,
+    );
+
+    final taskColor = taskColorFromId(
+      cell.taskId!,
+      Theme.of(context).colorScheme,
+    );
+
     return MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
       onExit: (_) => setState(() => _isHovered = false),
       child: GestureDetector(
         onTap: () {
           // Alt+click → cross-day block selection
-          final isAltPressed = HardwareKeyboard.instance.logicalKeysPressed
-              .contains(LogicalKeyboardKey.altLeft) ||
-              HardwareKeyboard.instance.logicalKeysPressed
-              .contains(LogicalKeyboardKey.altRight);
-          context.read<SolverState>().setSelectedTask(cell.taskId!.normalizedTaskId);
+          final isAltPressed =
+              HardwareKeyboard.instance.logicalKeysPressed.contains(
+                LogicalKeyboardKey.altLeft,
+              ) ||
+              HardwareKeyboard.instance.logicalKeysPressed.contains(
+                LogicalKeyboardKey.altRight,
+              );
+          context.read<SolverState>().setSelectedTask(
+            cell.taskId!.normalizedTaskId,
+          );
           if (isAltPressed) {
             widget.onBlockCrossSelected?.call();
           } else {
@@ -811,10 +954,13 @@ class _TaskCellContentState extends State<_TaskCellContent> {
           }
         },
         onDoubleTap: () {
-          context.read<SolverState>().setSelectedTask(cell.taskId!.normalizedTaskId);
+          context.read<SolverState>().setSelectedTask(
+            cell.taskId!.normalizedTaskId,
+          );
           widget.onBlockSelected?.call();
         },
-        onSecondaryTapDown: (details) => _showTaskContextMenu(context, details.globalPosition),
+        onSecondaryTapDown: (details) =>
+            _showTaskContextMenu(context, details.globalPosition),
         child: Padding(
           padding: EdgeInsets.only(
             left: 2,
@@ -829,24 +975,26 @@ class _TaskCellContentState extends State<_TaskCellContent> {
             decoration: BoxDecoration(
               color: _isHovered ? taskColor.withValues(alpha: 0.9) : taskColor,
               borderRadius: BorderRadius.only(
-                topLeft:     Radius.circular(cell.isFirstDay ? 6.0 : 0),
-                topRight:    Radius.circular(cell.isFirstDay ? 6.0 : 0),
-                bottomLeft:  Radius.circular(cell.isLastDay  ? 6.0 : 0),
-                bottomRight: Radius.circular(cell.isLastDay  ? 6.0 : 0),
+                topLeft: Radius.circular(cell.isFirstDay ? 6.0 : 0),
+                topRight: Radius.circular(cell.isFirstDay ? 6.0 : 0),
+                bottomLeft: Radius.circular(cell.isLastDay ? 6.0 : 0),
+                bottomRight: Radius.circular(cell.isLastDay ? 6.0 : 0),
               ),
               border: Border.all(
-                color: _isHovered 
-                  ? Colors.white.withValues(alpha: 0.8) 
-                  : taskColor.withValues(alpha: 0.3),
+                color: _isHovered
+                    ? Colors.white.withValues(alpha: 0.8)
+                    : taskColor.withValues(alpha: 0.3),
                 width: _isHovered ? 2 : 1,
               ),
-              boxShadow: _isHovered ? [
-                BoxShadow(
-                  color: taskColor.withValues(alpha: 0.4),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                )
-              ] : [],
+              boxShadow: _isHovered
+                  ? [
+                      BoxShadow(
+                        color: taskColor.withValues(alpha: 0.4),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : [],
             ),
             child: Stack(
               children: [
@@ -887,7 +1035,7 @@ class _TaskCellContentState extends State<_TaskCellContent> {
                       ),
                     ),
                   ),
-                
+
                 if (cell.isFirstDay)
                   Positioned(
                     left: 8,
@@ -908,7 +1056,7 @@ class _TaskCellContentState extends State<_TaskCellContent> {
                       ),
                     ),
                   ),
-                
+
                 if (cell.isLastDay)
                   Positioned(
                     right: 8,
@@ -917,9 +1065,9 @@ class _TaskCellContentState extends State<_TaskCellContent> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          (project?.isCompletedReal ?? false) 
-                            ? Icons.check_circle_outline 
-                            : Icons.arrow_forward_rounded,
+                          (project?.isCompletedReal ?? false)
+                              ? Icons.check_circle_outline
+                              : Icons.arrow_forward_rounded,
                           color: Colors.white.withValues(alpha: 0.9),
                           size: 13,
                         ),
@@ -950,7 +1098,12 @@ class _TaskCellContentState extends State<_TaskCellContent> {
 
     showMenu(
       context: context,
-      position: RelativeRect.fromLTRB(position.dx, position.dy, position.dx, position.dy),
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
       items: <PopupMenuEntry<dynamic>>[
         PopupMenuItem(
           onTap: () => solverState.setSelectedTask(task.id),
@@ -959,41 +1112,64 @@ class _TaskCellContentState extends State<_TaskCellContent> {
         const PopupMenuDivider(),
         PopupMenuItem(
           onTap: () => _updateTaskDate(context, -1),
-          child: const LabelIcon(Icons.arrow_back, "Anticipa di 1 gg lavorativo"),
+          child: const LabelIcon(
+            Icons.arrow_back,
+            "Anticipa di 1 gg lavorativo",
+          ),
         ),
         PopupMenuItem(
           onTap: () => _updateTaskDate(context, 1),
-          child: const LabelIcon(Icons.arrow_forward, "Posticipa di 1 gg lavorativo"),
+          child: const LabelIcon(
+            Icons.arrow_forward,
+            "Posticipa di 1 gg lavorativo",
+          ),
         ),
         PopupMenuItem(
           onTap: () => _updateTaskDate(context, -2),
-          child: const LabelIcon(Icons.keyboard_double_arrow_left, "Anticipa di 2 gg lavorativi"),
+          child: const LabelIcon(
+            Icons.keyboard_double_arrow_left,
+            "Anticipa di 2 gg lavorativi",
+          ),
         ),
         PopupMenuItem(
           onTap: () => _updateTaskDate(context, 2),
-          child: const LabelIcon(Icons.keyboard_double_arrow_right, "Posticipa di 2 gg lavorativi"),
+          child: const LabelIcon(
+            Icons.keyboard_double_arrow_right,
+            "Posticipa di 2 gg lavorativi",
+          ),
         ),
         const PopupMenuDivider(),
         PopupMenuItem(
           onTap: () => _showCustomDaysDialog(context, isAnticipate: true),
-          child: const LabelIcon(Icons.calendar_month, "Anticipa di N giorni (calendario)..."),
+          child: const LabelIcon(
+            Icons.calendar_month,
+            "Anticipa di N giorni (calendario)...",
+          ),
         ),
         PopupMenuItem(
           onTap: () => _showCustomDaysDialog(context, isAnticipate: false),
-          child: const LabelIcon(Icons.edit_calendar, "Posticipa di N giorni (calendario)..."),
+          child: const LabelIcon(
+            Icons.edit_calendar,
+            "Posticipa di N giorni (calendario)...",
+          ),
         ),
         const PopupMenuDivider(),
         PopupMenuItem(
           onTap: () {
-            dataState.updateTaskProperty(task.id, (t) => t.copyWith(
-              isFixed: !t.isFixed,
-              startDateUserJ: !t.isFixed ? widget.date.toIso8601String().split('T')[0] : t.startDateUserJ,
-              isManualModification: true,
-            ));
+            dataState.updateTaskProperty(
+              task.id,
+              (t) => t.copyWith(
+                isFixed: !t.isFixed,
+                startDateUserJ: !t.isFixed
+                    ? widget.date.toIso8601String().split('T')[0]
+                    : t.startDateUserJ,
+                isManualModification: true,
+              ),
+            );
           },
           child: LabelIcon(
-            task.isFixed ? Icons.lock_open : Icons.lock, 
-            task.isFixed ? "Rendi data flessibile" : "Fissa a questa data"
+            task.isFixed ? Icons.lock_open : Icons.lock,
+            task.isFixed ? "Rendi data flessibile" : "Fissa a questa data",
           ),
         ),
       ],
@@ -1004,40 +1180,51 @@ class _TaskCellContentState extends State<_TaskCellContent> {
     final dataState = context.read<DataState>();
     final solverState = context.read<SolverState>();
     final task = dataState.tasks.firstWhere((t) => t.id == widget.cell.taskId);
-    
+
     // 1. Identifica la data base
     DateTime currentBase;
     if (task.startDateUserJ != null) {
       currentBase = DateTime.parse(task.startDateUserJ!);
     } else {
       // Se non ha una data preferita, cerchiamo il primo giorno in cui compare nel Gantt attuale
-      final firstEntry = solverState.schedule?.where((e) => e.taskId == task.id)
+      final firstEntry = solverState.schedule
+          ?.where((e) => e.taskId == task.id)
           .reduce((a, b) => a.date.isBefore(b.date) ? a : b);
       currentBase = firstEntry?.date ?? widget.date;
     }
-    
+
     // 2. Calcola la nuova data saltando i giorni non lavorativi (Domeniche)
     DateTime newDate = addWorkingDays(currentBase, workingDaysOffset);
-    
+
     // 3. Aggiorna il modello
-    dataState.updateTaskProperty(task.id, (t) => t.copyWith(
-      startDateUserJ: newDate.toIso8601String().split('T')[0],
-      isManualModification: true,
-    ));
+    dataState.updateTaskProperty(
+      task.id,
+      (t) => t.copyWith(
+        startDateUserJ: newDate.toIso8601String().split('T')[0],
+        isManualModification: true,
+      ),
+    );
 
     final actionText = workingDaysOffset > 0 ? "posticipato" : "anticipato";
-    final daysText = workingDaysOffset.abs() == 1 ? "1 giorno" : "${workingDaysOffset.abs()} giorni";
+    final daysText = workingDaysOffset.abs() == 1
+        ? "1 giorno"
+        : "${workingDaysOffset.abs()} giorni";
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text("Task ${task.id} $actionText di $daysText al ${newDate.day}/${newDate.month}. In attesa di ottimizzazione."),
+        content: Text(
+          "Task ${task.id} $actionText di $daysText al ${newDate.day}/${newDate.month}. In attesa di ottimizzazione.",
+        ),
         backgroundColor: Colors.orange[800],
         duration: const Duration(seconds: 4),
-      )
+      ),
     );
   }
 
-  void _showCustomDaysDialog(BuildContext context, {required bool isAnticipate}) {
+  void _showCustomDaysDialog(
+    BuildContext context, {
+    required bool isAnticipate,
+  }) {
     final controller = TextEditingController();
     showDialog(
       context: context,
@@ -1050,7 +1237,10 @@ class _TaskCellContentState extends State<_TaskCellContent> {
           autofocus: true,
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text("Annulla")),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Annulla"),
+          ),
           ElevatedButton(
             onPressed: () {
               final days = int.tryParse(controller.text);
@@ -1058,8 +1248,8 @@ class _TaskCellContentState extends State<_TaskCellContent> {
                 _updateTaskDate(context, isAnticipate ? -days : days);
               }
               Navigator.pop(context);
-            }, 
-            child: const Text("Conferma")
+            },
+            child: const Text("Conferma"),
           ),
         ],
       ),
@@ -1093,14 +1283,17 @@ class _DiagonalStripesPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..strokeWidth = 2;
-    
+
     const double gap = 8.0;
     for (double i = -size.height; i < size.width; i += gap) {
-      canvas.drawLine(Offset(i, 0), Offset(i + size.height, size.height), paint);
+      canvas.drawLine(
+        Offset(i, 0),
+        Offset(i + size.height, size.height),
+        paint,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
-
