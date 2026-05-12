@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../state/app_config_state.dart';
 import '../models/planner_models.dart';
 import '../core/app_logger.dart';
+import 'solver_tuning_widgets.dart';
 
 class SolverTuningDialog extends StatefulWidget {
   const SolverTuningDialog({super.key});
@@ -161,7 +162,7 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
                             letterSpacing: -0.5,
                           ),
                         ),
-                        if (isCustom) _buildCustomBadge(modifiedCount),
+                        if (isCustom) CustomBadge(count: modifiedCount),
                       ],
                     ),
                   ),
@@ -213,12 +214,17 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
                       _buildStopParameters(colorScheme),
                       const SizedBox(height: 32),
 
-                      _buildSectionHeader('GESTIONE TASK'),
+                      const SectionHeader(title: 'GESTIONE TASK'),
                       const SizedBox(height: 16),
-                      _buildParameterInput(SolverMetadataRegistry.get('split_threshold')!),
+                      ParameterInputField(
+                        meta: SolverMetadataRegistry.get('split_threshold')!,
+                        currentValue: _localWeights['split_threshold'],
+                        onChanged: (val) => _updateWeight('split_threshold', val),
+                        displayInfoOverride: _displayMap['split_threshold'],
+                      ),
                       const SizedBox(height: 32),
 
-                      _buildSectionHeader('PESI DELLA FUNZIONE OBIETTIVO'),
+                      const SectionHeader(title: 'PESI DELLA FUNZIONE OBIETTIVO'),
                       const SizedBox(height: 16),
 
                       _buildTierSection('TIER 1 — Chiusura Cantieri', [
@@ -312,55 +318,35 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
     );
   }
 
-  Widget _buildCustomBadge(int count) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.orange.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.star_rounded, size: 14, color: Colors.orange),
-          const SizedBox(width: 4),
-          Text(
-            'CUSTOM ($count)',
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-              color: Colors.orange,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildStopParameters(ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionHeader('PARAMETRI DI STOP'),
+        const SectionHeader(title: 'PARAMETRI DI STOP'),
         const SizedBox(height: 16),
-        _buildStopSlider(
+        StopSliderField(
           label: 'Timeout di Calcolo',
-          key: 'max_time_in_seconds',
+          value: _localWeights['max_time_in_seconds'] is int
+              ? (_localWeights['max_time_in_seconds'] as int).toDouble()
+              : (_localWeights['max_time_in_seconds'] as double),
           min: 5,
           max: 120,
           divisions: 115,
           suffix: 's',
+          onChanged: (val) => _updateWeight('max_time_in_seconds', val.toInt()),
         ),
         const SizedBox(height: 16),
-        _buildStopSlider(
+        StopSliderField(
           label: 'Margine di Errore (Gap)',
-          key: 'relative_gap_limit',
+          value: _localWeights['relative_gap_limit'] is int
+              ? (_localWeights['relative_gap_limit'] as int).toDouble()
+              : (_localWeights['relative_gap_limit'] as double),
           min: 0.01,
           max: 0.20,
           divisions: 19,
           suffix: '%',
           isPercent: true,
+          onChanged: (val) => _updateWeight('relative_gap_limit', val),
         ),
         const SizedBox(height: 12),
         Container(
@@ -393,68 +379,6 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
     );
   }
 
-  Widget _buildStopSlider({
-    required String label,
-    required String key,
-    required double min,
-    required double max,
-    required int divisions,
-    required String suffix,
-    bool isPercent = false,
-  }) {
-    final value = _localWeights[key] is int
-        ? (_localWeights[key] as int).toDouble()
-        : (_localWeights[key] as double);
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              label,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: colorScheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                isPercent
-                    ? '${(value * 100).toInt()}$suffix'
-                    : '${value.toInt()}$suffix',
-                style: TextStyle(
-                  color: colorScheme.primary,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          ],
-        ),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 2,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-          ),
-          child: Slider(
-            value: value,
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: (val) => _updateWeight(
-              key,
-              key == 'max_time_in_seconds' ? val.toInt() : val,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 
   Widget _buildTierSection(
     String title,
@@ -475,158 +399,14 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
         ),
         initiallyExpanded: initiallyExpanded,
         childrenPadding: const EdgeInsets.only(left: 16, right: 16, bottom: 8),
-        children: params.map((p) => _buildParameterInput(p)).toList(),
+        children: params.map((p) => ParameterInputField(
+          meta: p,
+          currentValue: _localWeights[p.key],
+          onChanged: (val) => _updateWeight(p.key, val),
+          displayInfoOverride: _displayMap[p.key],
+        )).toList(),
       ),
     );
   }
 
-  Widget _buildSectionHeader(String title) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        Container(
-          width: 4,
-          height: 18,
-          decoration: BoxDecoration(
-            color: colorScheme.primary,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Text(
-          title,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 1.2,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildParameterInput(SolverParameterMetadata meta) {
-    final value = _localWeights[meta.key];
-    final isModified = !meta.isDefault(value);
-    final isWarning = meta.isWarning(value);
-    final colorScheme = Theme.of(context).colorScheme;
-
-    final displayInfo =
-        _displayMap[meta.key] ??
-        {'name': meta.name, 'tooltip': meta.description};
-
-    bool isPercent = meta.key.contains('threshold');
-    if (meta.key == 'threshold_completion_threshold') isPercent = true;
-
-    final displayValue = isPercent ? (value * 100).toInt() : value;
-    String suffix = meta.key.contains('limit') ? 'h' : (isPercent ? '%' : '');
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            flex: 3,
-            child: Row(
-              children: [
-                Text(
-                  displayInfo['name']!,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w500,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: displayInfo['tooltip']!,
-                  waitDuration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.all(12),
-                  margin: const EdgeInsets.symmetric(horizontal: 24),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: colorScheme.outlineVariant),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.1),
-                        blurRadius: 8,
-                      ),
-                    ],
-                  ),
-                  textStyle: TextStyle(
-                    color: colorScheme.onSurface,
-                    fontSize: 12,
-                  ),
-                  child: Icon(
-                    Icons.info_outline_rounded,
-                    size: 16,
-                    color: colorScheme.primary.withValues(alpha: 0.6),
-                  ),
-                ),
-                if (isModified) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: const BoxDecoration(
-                      color: Colors.blue,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ],
-                if (isWarning) ...[
-                  const SizedBox(width: 8),
-                  const Icon(
-                    Icons.warning_amber_rounded,
-                    color: Colors.orange,
-                    size: 16,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          SizedBox(
-            width: 120,
-            child: TextFormField(
-              key: ValueKey('tuning_${meta.key}'),
-              initialValue: displayValue.toString(),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              textAlign: TextAlign.right,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-              decoration: InputDecoration(
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 10,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                suffixText: suffix.isNotEmpty ? ' $suffix' : null,
-                suffixStyle: TextStyle(
-                  color: colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
-              ),
-              onChanged: (val) {
-                final numVal = num.tryParse(val.replaceAll(',', '.'));
-                if (numVal != null) {
-                  final finalVal = isPercent
-                      ? numVal.toDouble() / 100.0
-                      : (meta.defaultValue is int
-                            ? numVal.toInt()
-                            : numVal.toDouble());
-                  _localWeights[meta.key] = finalVal;
-                }
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
