@@ -60,6 +60,8 @@ class _GanttChartState extends State<GanttChart> {
   late int _visibleColumns;
   static const double rowHeight = 48.0;
 
+  final _layoutEngine = GanttLayoutEngine();
+
   /// Currently selected cells (supports single-cell and block selection).
   Set<GanttCellSelected> _selectedCells = {};
   SelectionScope _selectionScope = SelectionScope.single;
@@ -121,23 +123,23 @@ class _GanttChartState extends State<GanttChart> {
   /// For flexible tasks: selects all occurrences in the month.
   void _selectBlockCross(int row, int col) {
     final selection = _layoutEngine.computeBlockCrossSelection(
-      layoutResult: _layoutResult,
+      layoutResult: widget.layout,
       tapRow: row,
       tapCol: col,
-      tasks: widget.tasks,
+      tasks: context.read<DataState>().tasks,
     );
 
     if (selection.isEmpty) return;
 
     // Recuperiamo il taskId dal primo elemento per creare gli oggetti GanttCellSelected
     final first = selection.first;
-    final day = _layoutResult.days[first.$1];
+    final day = widget.layout.days[first.$1];
     final cell = day.cells.firstWhere((c) => c.colIndex <= first.$2 && c.colIndex + c.spanCols > first.$2);
     final taskId = cell.taskId!;
 
     final Set<GanttCellSelected> block = selection.map((pair) => GanttCellSelected(
       taskId: taskId,
-      date: _layoutResult.days[pair.$1].date,
+      date: widget.layout.days[pair.$1].date,
       colIndex: pair.$2,
     )).toSet();
 
@@ -809,7 +811,7 @@ class _TaskCellContentState extends State<_TaskCellContent> {
           }
         },
         onDoubleTap: () {
-          context.read<SolverState>().setSelectedTask(_normalizeTaskId(cell.taskId!));
+          context.read<SolverState>().setSelectedTask(cell.taskId!.normalizedTaskId);
           widget.onBlockSelected?.call();
         },
         onSecondaryTapDown: (details) => _showTaskContextMenu(context, details.globalPosition),
