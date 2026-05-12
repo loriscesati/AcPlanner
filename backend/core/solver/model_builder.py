@@ -174,7 +174,7 @@ class ModelBuilder:
                         self.ctx.model.Add(total_work <= int(day_h_limit))
                         self.ctx.model.Add(num_tasks <= 1)
 
-        for d in range(self.ctx.horizon_days):
+        for d in self.ctx.workable_days:
             curr_date = self.ctx.start_date + datetime.timedelta(days=d)
             mod = self.ctx.get_modifier(curr_date)
             meccanico = mod.meccanico if mod else 0
@@ -197,6 +197,47 @@ class ModelBuilder:
                 monthly_hours.append(cp_model.LinearExpr.Sum(tech_h_vars) if tech_h_vars else 0)
             for tech_idx in range(n_max - 1):
                 self.ctx.model.Add(monthly_hours[tech_idx] >= monthly_hours[tech_idx + 1])
+
+            # Symmetry breaking su task identici e liberi (approccio leggero)
+            tasks_list = self.ctx.request.tasks
+            groups = {}
+            for t_idx, task in enumerate(tasks_list):
+                if (not task.IsFixed and
+                    not task.Preemption_Lock and
+                    task.preferredStartDate is None and
+                    task.Due_Date is None):
+                    key = round(task.W_j, 2)
+                    groups.setdefault(key, []).append(t_idx)
+
+            num_sym_constraints = 0
+            for wj_key, group in groups.items():
+                if len(group) < 2:
+                    continue
+                for i in range(len(group) - 1):
+                    t_a = group[i]
+                    t_b = group[i + 1]
+                    # Weighted sum: task che lavora prima ha somma ponderata MINORE
+                    # sum(d * working_on_day[t, d]) per d in workable_days
+                    # Se t_a inizia prima di t_b → weighted_sum_a <= weighted_sum_b
+                    vars_a = [(self.ctx.task_working_on_day[(t_a, d)], d)
+                              for d in self.ctx.workable_days
+                              if (t_a, d) in self.ctx.task_working_on_day]
+                    vars_b = [(self.ctx.task_working_on_day[(t_b, d)], d)
+                              for d in self.ctx.workable_days
+                              if (t_b, d) in self.ctx.task_working_on_day]
+                    if not vars_a or not vars_b:
+                        continue
+                    weighted_a = cp_model.LinearExpr.WeightedSum(
+                        [v for v, _ in vars_a], [w for _, w in vars_a])
+                    weighted_b = cp_model.LinearExpr.WeightedSum(
+                        [v for v, _ in vars_b], [w for _, w in vars_b])
+                    self.ctx.model.Add(weighted_a <= weighted_b)
+                    num_sym_constraints += 1
+
+            logger.debug(f'[SYMMETRY_BREAK] task_groups='
+                         f'{len([g for g in groups.values() if len(g)>1])} '
+                         f'constraints={num_sym_constraints}')
+
 
     def _add_preemption_lock_constraint(self, t_idx, daily_bools):
         workable = self.ctx.workable_days
