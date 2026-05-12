@@ -3,7 +3,9 @@ import logging
 from collections import defaultdict
 from typing import List, Dict, Any
 
-logger = logging.getLogger(__name__)
+from core.logger import get_logger
+
+logger = get_logger('UTILS')
 
 def _compute_overlap_score(candidate: List[int], anchor_cols: List[int], n_max: int) -> float:
     """Calcola lo score di posizionamento basato su overlap e distanza dal centro/anchor."""

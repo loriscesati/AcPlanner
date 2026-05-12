@@ -3,10 +3,11 @@ import logging
 import traceback
 from typing import List, Tuple, Optional
 from ortools.sat.python import cp_model
+from core.logger import get_logger
 from core.solver.context import SolverContext
 from models import TaskInput
 
-logger = logging.getLogger(__name__)
+logger = get_logger('OBJECTIVE')
 
 _SOFT_PIN_PENALTY = -3000
 _STUCK_PENALTY_MULTIPLIER = 0.8

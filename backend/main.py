@@ -7,17 +7,15 @@ import hashlib
 last_payload_md5 = None
 
 from core.config import settings
+from core.logger import configure_root_logger, get_logger
 from services.job_manager import job_manager, JobStatus
 from solver import solve_planning
 from models import OptimizationRequest
 from utils import align_schedule_to_matrix
 
-# Configurazione logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# Configurazione logging centralizzata
+configure_root_logger()
+logger = get_logger('MAIN')
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

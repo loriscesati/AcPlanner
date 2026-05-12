@@ -1,10 +1,11 @@
 import datetime
 import logging
 from typing import List, Optional
+from core.logger import get_logger
 from core.solver.context import SolverContext
 from models import TaskInput
 
-logger = logging.getLogger(__name__)
+logger = get_logger('PREPROCESS')
 
 class Preprocessor:
     """

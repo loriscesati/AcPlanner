@@ -3,10 +3,11 @@ import logging
 import traceback
 from typing import List, Optional, Tuple
 from ortools.sat.python import cp_model
+from core.logger import get_logger
 from core.solver.context import SolverContext
 from core.config import settings
 
-logger = logging.getLogger(__name__)
+logger = get_logger('MODEL')
 
 class ModelBuilder:
     """
