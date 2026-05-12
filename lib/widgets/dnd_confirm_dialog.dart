@@ -1,5 +1,6 @@
-
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import 'package:flutter/services.dart';
 
 enum DndConfirmMode { hard, soft }
@@ -33,21 +34,21 @@ class DndConfirmDialog extends StatelessWidget {
     final isSplit = taskId.contains(RegExp(r'_[AB]$'));
     final segment = taskId.endsWith('_A') ? 'A' : (taskId.endsWith('_B') ? 'B' : '');
 
-    debugPrint('[DND_DIALOG_OPEN] taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]} isSplit=$isSplit');
+    AppLogger.info('DND', '[DND_DIALOG_OPEN] taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]} isSplit=$isSplit');
 
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         // Gestione manuale Escape o back button -> Annulla
-        debugPrint('[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
+        AppLogger.info('DND', '[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
         Navigator.pop(context, null);
       },
       child: KeyboardListener(
         focusNode: FocusNode()..requestFocus(),
         onKeyEvent: (event) {
           if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
-             debugPrint('[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
+             AppLogger.info('DND', '[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
              Navigator.pop(context, null);
           }
         },
@@ -92,7 +93,7 @@ class DndConfirmDialog extends StatelessWidget {
                       message: "Il cantiere inizierà esattamente in questa data. Il solver non potrà anticiparlo né posticiparlo.",
                       child: ElevatedButton.icon(
                         onPressed: () {
-                          debugPrint('[DND_DIALOG_ACTION] action=fissa taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
+                          AppLogger.info('DND', '[DND_DIALOG_ACTION] action=fissa taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
                           Navigator.pop(context, DndConfirmResult(taskId: taskId, targetDate: targetDate, mode: DndConfirmMode.hard));
                         },
                         icon: const Icon(Icons.lock_outline, size: 18),
@@ -110,7 +111,7 @@ class DndConfirmDialog extends StatelessWidget {
                       message: "Il solver preferirà questa data ma potrà scostarsene se necessario.",
                       child: OutlinedButton.icon(
                         onPressed: () {
-                          debugPrint('[DND_DIALOG_ACTION] action=mobile taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
+                          AppLogger.info('DND', '[DND_DIALOG_ACTION] action=mobile taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
                           Navigator.pop(context, DndConfirmResult(taskId: taskId, targetDate: targetDate, mode: DndConfirmMode.soft));
                         },
                         icon: const Icon(Icons.push_pin_outlined, size: 18),
@@ -128,7 +129,7 @@ class DndConfirmDialog extends StatelessWidget {
               Center(
                 child: TextButton(
                   onPressed: () {
-                    debugPrint('[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
+                    AppLogger.info('DND', '[DND_DIALOG_ACTION] action=cancel taskId=$taskId targetDate=${targetDate.toIso8601String().split('T')[0]}');
                     Navigator.pop(context, null);
                   },
                   child: const Text(

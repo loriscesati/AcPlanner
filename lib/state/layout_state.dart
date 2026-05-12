@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import '../services/gantt_layout_engine.dart';
 import 'solver_state.dart';
 import 'data_state.dart';
@@ -76,7 +78,7 @@ class LayoutState extends ChangeNotifier {
 
     _computeNewLayout(formattedResults, data, config.nMax);
     _calculateKpis(formattedResults, data, config);
-    debugPrint('[LAYOUT_STATE_UPDATE] kpiUpdated=true ganttUpdated=true fingerprint=$_lastFingerprint');
+    AppLogger.info('KPI', '[LAYOUT_STATE_UPDATE] kpiUpdated=true ganttUpdated=true fingerprint=$_lastFingerprint');
     notifyListeners();
   }
 
@@ -129,7 +131,7 @@ class LayoutState extends ChangeNotifier {
           
           // [KPI_EOM_CHECK] per ogni entry
           if (isCompSolver != isCompReal) {
-            debugPrint('[KPI_EOM_CHECK] taskId=$tid isCompletedSolver=$isCompSolver isCompletedReal=$isCompReal monthEndOverrideDetected=${isCompSolver && !isCompReal}');
+            AppLogger.trace('KPI', '[KPI_EOM_CHECK] taskId=$tid isCompletedSolver=$isCompSolver isCompletedReal=$isCompReal monthEndOverrideDetected=${isCompSolver && !isCompReal}');
           }
         }
       }
@@ -182,22 +184,22 @@ class LayoutState extends ChangeNotifier {
       ));
 
       // [KPI_TASK_RAW] log per ogni progetto
-      debugPrint('[KPI_TASK_RAW] taskId=$id baseId=$id Wj=${total.toStringAsFixed(2)} plannedOrDoneHours=${planned.toStringAsFixed(2)} progressReal=${progReal.toStringAsFixed(4)} isCompletedReal=$isCompReal');
+      AppLogger.trace('KPI', '[KPI_TASK_RAW] taskId=$id baseId=$id Wj=${total.toStringAsFixed(2)} plannedOrDoneHours=${planned.toStringAsFixed(2)} progressReal=${progReal.toStringAsFixed(4)} isCompletedReal=$isCompReal');
       
       // [KPI_TASK_SPLIT] log per split tasks
       if (children.length > 1) {
-        debugPrint('[KPI_TASK_SPLIT] baseId=$id childTasks=$children aggregatedHours=${planned.toStringAsFixed(2)} aggregatedTarget=${total.toStringAsFixed(2)} aggregatedProgress=${progReal.toStringAsFixed(4)} aggregatedCompleted=$isCompReal');
+        AppLogger.trace('KPI', '[KPI_TASK_SPLIT] baseId=$id childTasks=$children aggregatedHours=${planned.toStringAsFixed(2)} aggregatedTarget=${total.toStringAsFixed(2)} aggregatedProgress=${progReal.toStringAsFixed(4)} aggregatedCompleted=$isCompReal');
       }
 
       // [KPI_ASSERT] progress range
       final progressPct = progReal * 100;
       if (progressPct < 0 || progressPct > 100) {
-        debugPrint('[KPI_ASSERT] baseId=$id issue=progress_out_of_range value=$progressPct');
+        AppLogger.warn('KPI', '[KPI_ASSERT] baseId=$id issue=progress_out_of_range value=$progressPct');
       }
       
       // [KPI_ASSERT] completion consistency
       if (isCompReal && progReal < 0.99) {
-        debugPrint('[KPI_ASSERT] baseId=$id issue=completed_but_low_progress progressReal=$progReal');
+        AppLogger.warn('KPI', '[KPI_ASSERT] baseId=$id issue=completed_but_low_progress progressReal=$progReal');
       }
     }
     _projects = projectList;
@@ -208,11 +210,11 @@ class LayoutState extends ChangeNotifier {
 
     // [KPI_ASSERT] plannedHours vs totalCapacity
     if (orePianificate > capacitaTeorica && capacitaTeorica > 0) {
-      debugPrint('[KPI_ASSERT] WARNING plannedHours=${orePianificate.toStringAsFixed(2)} > totalCapacity=${capacitaTeorica.toStringAsFixed(2)}');
+      AppLogger.warn('KPI', '[KPI_ASSERT] WARNING plannedHours=${orePianificate.toStringAsFixed(2)} > totalCapacity=${capacitaTeorica.toStringAsFixed(2)}');
     }
 
     // [KPI_HEADER] summary
-    debugPrint('[KPI_HEADER] totalCapacity=${capacitaTeorica.toStringAsFixed(2)} plannedHours=${orePianificate.toStringAsFixed(2)} saturationPct=${(_saturationPercentage * 100).toStringAsFixed(1)} completedProjects=$_completedProjectsCount totalProjects=$_totalProjectsCount progressMetric=${(_completionPercentage * 100).toStringAsFixed(1)}');
+    AppLogger.info('KPI_HEADER', 'totalCapacity=${capacitaTeorica.toStringAsFixed(2)} plannedHours=${orePianificate.toStringAsFixed(2)} saturationPct=${(_saturationPercentage * 100).toStringAsFixed(1)} completedProjects=$_completedProjectsCount totalProjects=$_totalProjectsCount progressMetric=${(_completionPercentage * 100).toStringAsFixed(1)}');
   }
 
   double _calculateTheoreticalCapacity(DataState data, AppConfigState config) {

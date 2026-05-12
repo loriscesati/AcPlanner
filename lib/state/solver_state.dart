@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import '../services/api_service.dart';
 import '../models/planner_models.dart';
 import '../core/failure.dart';
@@ -112,8 +113,7 @@ class SolverState extends ChangeNotifier {
     _isCapacityZero = result.isCapacityZero;
     _isTaskTotalZero = result.isTaskTotalZero;
 
-    if (kDebugMode) {
-      debugPrint("""
+    AppLogger.trace('SOLVER', """
 [KPI DIAGNOSTIC]
 - Planned Hours: ${result.plannedHours}
 - Theoretical Capacity: ${result.theoreticalCapacity}
@@ -123,7 +123,6 @@ class SolverState extends ChangeNotifier {
 - Vans Utilization: $_vansUtilization
 - Warning Mezzi: $_hasVansWarning
 """);
-    }
   }
 
   /// Metodo per ricalcolo forzato (es. debug o test)
@@ -256,7 +255,7 @@ class SolverState extends ChangeNotifier {
     
     // Fix 3 — Progress remapping scala 0-100
     if (elapsedSeconds > userMaxTime && remapped < 99.0) {
-      debugPrint('[PROGRESS_CLAMP] raw=$newProgress remapped=${remapped.toStringAsFixed(1)} clamped=99');
+      AppLogger.trace('SOLVER', '[PROGRESS_CLAMP] raw=$newProgress remapped=${remapped.toStringAsFixed(1)} clamped=99');
       remapped = 99.0;
     }
 
@@ -300,13 +299,13 @@ class SolverState extends ChangeNotifier {
   void lockSolver(String taskId) {
     assert(!_isSolverLocked, "Solver must be unlocked before locking");
     _isSolverLocked = true;
-    debugPrint('[DND_LOCK] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
+    AppLogger.trace('SOLVER', '[DND_LOCK] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
     notifyListeners();
   }
 
   void unlockSolver(String reason) {
     _isSolverLocked = false;
-    debugPrint('[DND_UNLOCK] timestamp=${DateTime.now().toIso8601String()} reason=$reason');
+    AppLogger.trace('SOLVER', '[DND_UNLOCK] timestamp=${DateTime.now().toIso8601String()} reason=$reason');
     notifyListeners();
   }
 
@@ -322,9 +321,9 @@ class SolverState extends ChangeNotifier {
     final effectiveTimeFence = _config!.timeFence ?? DateTime.now();
     final source = _config!.timeFence != null ? "config" : "fallback";
     final timeFenceStr = effectiveTimeFence.toIso8601String().split('T')[0];
-    debugPrint('[DND_TIMEFENCE_SOURCE] value=$timeFenceStr source=$source');
+    AppLogger.trace('SOLVER', '[DND_TIMEFENCE_SOURCE] value=$timeFenceStr source=$source');
     
-    debugPrint('[DND_VALIDATE] taskId=$taskId fromDate=${fromDate.toIso8601String().split('T')[0]} targetDate=${targetDate.toIso8601String().split('T')[0]} timeFence=$timeFenceStr');
+    AppLogger.trace('SOLVER', '[DND_VALIDATE] taskId=$taskId fromDate=${fromDate.toIso8601String().split('T')[0]} targetDate=${targetDate.toIso8601String().split('T')[0]} timeFence=$timeFenceStr');
 
     // Assert: targetDate è dentro l'orizzonte del mese corrente
     assert(targetDate.month == _config!.referenceMonth.month && targetDate.year == _config!.referenceMonth.year, 
@@ -336,13 +335,13 @@ class SolverState extends ChangeNotifier {
     final normalizedFence = DateTime(effectiveTimeFence.year, effectiveTimeFence.month, effectiveTimeFence.day);
     if (normalizedTarget.isBefore(normalizedFence) || normalizedTarget.isAtSameMomentAs(normalizedFence)) {
       final msg = "Il giorno è nel passato (TimeFence bloccato)";
-      debugPrint('[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=past_timefence message="$msg"');
+      AppLogger.trace('SOLVER', '[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=past_timefence message="$msg"');
       return msg;
     }
 
     // Regola 2: targetDate == fromDate
     if (DateUtils.isSameDay(fromDate, targetDate)) {
-      debugPrint('[DND_VALIDATE] taskId=$taskId result=rejected reason=same_day');
+      AppLogger.trace('SOLVER', '[DND_VALIDATE] taskId=$taskId result=rejected reason=same_day');
       return "IGNORE"; // Silenzioso
     }
 
@@ -354,7 +353,7 @@ class SolverState extends ChangeNotifier {
 
     if ((isWeekend || isClosed) && !hasOvertime) {
       final msg = "Giorno non lavorativo";
-      debugPrint('[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=non_workable message="$msg"');
+      AppLogger.trace('SOLVER', '[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=non_workable message="$msg"');
       return msg;
     }
 
@@ -372,12 +371,12 @@ class SolverState extends ChangeNotifier {
 
     if (effectiveAvail <= 0) {
       final msg = "Nessun tecnico disponibile in questa data";
-      debugPrint('[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=no_techs message="$msg"');
+      AppLogger.trace('SOLVER', '[DND_REJECT] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} reason=no_techs message="$msg"');
       return msg;
     }
 
     // Successo
-    debugPrint('[DND_VALIDATE] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} result=ok');
+    AppLogger.trace('SOLVER', '[DND_VALIDATE] taskId=$taskId targetDate=${normalizedTarget.toIso8601String().split('T')[0]} result=ok');
     return null;
   }
 
@@ -401,7 +400,7 @@ class SolverState extends ChangeNotifier {
         await checkBackendHealth();
       }
     } catch (e) {
-      debugPrint("Errore inizializzazione backend: $e");
+      AppLogger.error('SOLVER', "Errore inizializzazione backend: $e");
       setBackendRunning(false);
       rethrow;
     }
@@ -455,7 +454,7 @@ class SolverState extends ChangeNotifier {
       'threshold_completion_threshold': _config!.tCompletion,
       'split_threshold': _config!.splitThreshold,
     };
-    debugPrint("[SOLVER STATE] Generazione settings per payload: $settings");
+    AppLogger.trace('SOLVER', "[SOLVER STATE] Generazione settings per payload: $settings");
     return settings;
   }
 
@@ -486,7 +485,7 @@ class SolverState extends ChangeNotifier {
         'start_date': formattedDate,
         'repairAfterDrop': repairAfterDrop,
       });
-      debugPrint('[OPTIMIZE_POST_START] source=${repairAfterDrop ? "drag_drop" : "manual"} taskCount=${payloadTasks.length} payloadBytes=${payloadStr.length}');
+      AppLogger.info('SOLVER', '[OPTIMIZE_POST_START] source=${repairAfterDrop ? "drag_drop" : "manual"} taskCount=${payloadTasks.length} payloadBytes=${payloadStr.length}');
 
       // 2. Chiamata await POST /optimize (tramite ApiService che gestisce log e parsing)
       final startResult = await _apiService.optimizePlanning(
@@ -505,7 +504,7 @@ class SolverState extends ChangeNotifier {
         setLastError(startResult.failure!);
         setJobStatus(JobStatus.failed);
         setOptimizing(false); // Sblocchiamo la UI
-        debugPrint('[OPTIMIZE_POST_PARSED] ok=false jobId=null error="${startResult.failure!.message}"');
+        AppLogger.info('SOLVER', '[OPTIMIZE_POST_PARSED] ok=false jobId=null error="${startResult.failure!.message}"');
         return false;
       }
 
@@ -519,24 +518,24 @@ class SolverState extends ChangeNotifier {
       displayProgress.value = 2.5;
 
       // 7. Log processing
-      debugPrint('[SOLVERSTATE_SET_PROCESSING] jobId=$jobId progress=2.5');
+      AppLogger.trace('SOLVER', '[SOLVERSTATE_SET_PROCESSING] jobId=$jobId progress=2.5');
 
       assert(jobId != null && jobId.isNotEmpty, "jobId != null && jobId.isNotEmpty prima di aprire overlay");
       // 9. Log overlay open
-      debugPrint('[OPTIMIZATION_OVERLAY_OPEN] jobId=$jobId');
+      AppLogger.trace('SOLVER', '[OPTIMIZATION_OVERLAY_OPEN] jobId=$jobId');
 
       assert(jobId != null && jobId.isNotEmpty, "jobId != null && jobId.isNotEmpty prima di startPolling");
       assert(_currentJobId == jobId, "currentJobId dello state == jobId al momento del polling");
       
       // 10. Avvia polling e 11. log [POLL_START]
-      debugPrint('[POLL_START] jobId=$jobId');
+      AppLogger.trace('SOLVER', '[POLL_START] jobId=$jobId');
       return await _pollJobStatus(jobId!);
 
     } catch (e) {
       setLastError(Failure(e.toString()));
       setJobStatus(JobStatus.failed);
       setOptimizing(false);
-      debugPrint('[OPTIMIZE_EXCEPTION] phase=optimize message="$e"');
+      AppLogger.warn('SOLVER', '[OPTIMIZE_EXCEPTION] phase=optimize message="$e"');
       return false;
     }
   }
@@ -548,15 +547,15 @@ class SolverState extends ChangeNotifier {
     
     int consecutiveUnchanged = 0;
     Map<String, dynamic>? lastResponse;
-    debugPrint('[SOLVERSTATE_SET_PROCESSING] previousStatus=$_jobStatus newJobId=$jobId');
+    AppLogger.trace('SOLVER', '[SOLVERSTATE_SET_PROCESSING] previousStatus=$_jobStatus newJobId=$jobId');
     setJobStatus(JobStatus.processing);
 
-    debugPrint('[POLL_START] jobId=$jobId intervalMs=500'); // Initial delay is 500
+    AppLogger.trace('SOLVER', '[POLL_START] jobId=$jobId intervalMs=500'); // Initial delay is 500
     bool isFirstTick = true;
 
     while (DateTime.now().difference(startTime).inSeconds < timeoutSeconds) {
       final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
-      debugPrint('[POLL_TIMEOUT_CHECK] elapsed=${elapsedMs}ms maxTime=${timeoutSeconds}s isOvertime=${elapsedMs > userMaxTime * 1000}');
+      AppLogger.trace('SOLVER', '[POLL_TIMEOUT_CHECK] elapsed=${elapsedMs}ms maxTime=${timeoutSeconds}s isOvertime=${elapsedMs > userMaxTime * 1000}');
 
       if (!_isOptimizing) return false;
 
@@ -565,7 +564,7 @@ class SolverState extends ChangeNotifier {
       if (isFirstTick) {
         final statusStr = statusResult.fold(onSuccess: (d) => d['status'], onError: (_) => 'error');
         final firstElapsed = DateTime.now().difference(startTime).inMilliseconds;
-        debugPrint('[POLL_FIRST_TICK] jobId=$jobId elapsed=$firstElapsed status=$statusStr');
+        AppLogger.trace('SOLVER', '[POLL_FIRST_TICK] jobId=$jobId elapsed=$firstElapsed status=$statusStr');
         isFirstTick = false;
       }
 
@@ -574,7 +573,7 @@ class SolverState extends ChangeNotifier {
           final status = data['status'];
           final progress = data['progress'] as int? ?? 0;
           
-          debugPrint('[POLL_TICK] jobId=$jobId elapsed=${DateTime.now().difference(startTime).inMilliseconds}ms status=$status progress=$progress');
+          AppLogger.trace('SOLVER', '[POLL_TICK] jobId=$jobId elapsed=${DateTime.now().difference(startTime).inMilliseconds}ms status=$status progress=$progress');
 
           bool isChanged = lastResponse == null || !_apiService.isSemanticEqual(lastResponse!, data);
           
@@ -594,20 +593,20 @@ class SolverState extends ChangeNotifier {
             final wallTime = DateTime.now().difference(startTime).inSeconds;
             final gap = data['gap'] ?? 'N/A';
             final solutions = data['solutions'] ?? 'N/A';
-            debugPrint('[RESULT_RECEIVED] jobId=$jobId wallTime=${wallTime}s gap=$gap% solutions=$solutions');
+            AppLogger.info('SOLVER', '[RESULT_RECEIVED] jobId=$jobId wallTime=${wallTime}s gap=$gap% solutions=$solutions');
 
             final success = _processResults(data, jobId, startTime);
             return !success; // If success, return false to stop loop
           } else if (status == 'done') {
             final wallTime = DateTime.now().difference(startTime).inSeconds;
-            debugPrint('[JOB_STATUS_TRANSITION] jobId=$jobId from=processing to=done wall_time=${wallTime}s');
+            AppLogger.info('SOLVER', '[JOB_STATUS_TRANSITION] jobId=$jobId from=processing to=done wall_time=${wallTime}s');
             
             final success = _processResults(data, jobId, startTime);
             return !success;
           } else if (status == 'failed') {
             _stopSlowFill();
             final error = data['error'] ?? 'Errore sconosciuto nel backend';
-            debugPrint('[RESULT_PARSE_END] success=false error=$error');
+            AppLogger.info('SOLVER', '[RESULT_PARSE_END] success=false error=$error');
             setLastError(Failure(error));
             setJobStatus(JobStatus.failed);
             setOptimizing(false);
@@ -641,7 +640,7 @@ class SolverState extends ChangeNotifier {
     // Fix 1 — Rispetta max_time come ceiling assoluto (Force Complete)
     if (_isOptimizing && _jobStatus == JobStatus.processing) {
       if (lastResponse != null && lastResponse!['formatted_results'] != null) {
-        debugPrint('[POLL_FORCE_COMPLETE] reason=timeout_exceeded elapsed=${DateTime.now().difference(startTime).inSeconds}s');
+        AppLogger.warn('SOLVER', '[POLL_FORCE_COMPLETE] reason=timeout_exceeded elapsed=${DateTime.now().difference(startTime).inSeconds}s');
         final success = _processResults(lastResponse!, jobId, startTime);
         return success;
       }
@@ -657,7 +656,7 @@ class SolverState extends ChangeNotifier {
   bool _processResults(Map<String, dynamic> data, String jobId, DateTime startTime) {
     final rawFormatted = data['formatted_results'] as List?;
     final scheduleRaw = data['schedule'] as List?;
-    debugPrint('[RESULT_PARSE_START] taskCount=${scheduleRaw?.length ?? 0} slotCount=${rawFormatted?.length ?? 0}');
+    AppLogger.info('SOLVER', '[RESULT_PARSE_START] taskCount=${scheduleRaw?.length ?? 0} slotCount=${rawFormatted?.length ?? 0}');
 
     if (rawFormatted == null) {
       setLastError(Failure("Errore di comunicazione: formatted_results mancante"));
@@ -683,11 +682,11 @@ class SolverState extends ChangeNotifier {
     // Fix 3: Completamento forzato
     setJobStatus(JobStatus.completed);
     final lastP = displayProgress.value.toInt();
-    debugPrint('[JOB_FINISHED] jobId=$jobId elapsed=${DateTime.now().difference(startTime).inMilliseconds}ms lastProgress=$lastP%');
+    AppLogger.info('SOLVER', '[JOB_FINISHED] jobId=$jobId elapsed=${DateTime.now().difference(startTime).inMilliseconds}ms lastProgress=$lastP%');
     displayProgress.value = 100.0; 
     _stopSlowFill();
     
-    debugPrint('[RESULT_PARSE_END] success=true error=null');
+    AppLogger.info('SOLVER', '[RESULT_PARSE_END] success=true error=null');
 
     // L'animazione finale a 1.0 verrà gestita dal widget tramite TweenAnimationBuilder o simile
     // che osserva il cambiamento di stato a completed.

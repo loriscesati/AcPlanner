@@ -12,7 +12,7 @@ import 'theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   // Gestione Errori Globale per evitare crash improvvisi
   ErrorWidget.builder = (FlutterErrorDetails details) {
     return Material(
@@ -24,9 +24,23 @@ void main() async {
           children: [
             const Icon(Icons.error_outline, color: Colors.white, size: 48),
             const SizedBox(height: 16),
-            const Text("ERRORE DI RENDERING", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+            const Text(
+              "ERRORE DI RENDERING",
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 18,
+              ),
+            ),
             const SizedBox(height: 8),
-            Text(details.exception.toString(), textAlign: TextAlign.center, style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12)),
+            Text(
+              details.exception.toString(),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.7),
+                fontSize: 12,
+              ),
+            ),
           ],
         ),
       ),
@@ -45,18 +59,28 @@ void main() async {
           Provider.value(value: apiService),
           Provider.value(value: settingsService),
           Provider.value(value: backendManager),
-          ChangeNotifierProvider(create: (context) => AppConfigState(settingsService: settingsService)),
+          ChangeNotifierProvider(
+            create: (context) =>
+                AppConfigState(settingsService: settingsService),
+          ),
           ChangeNotifierProvider(create: (context) => DataState()),
           ChangeNotifierProxyProvider2<AppConfigState, DataState, SolverState>(
             create: (context) => SolverState(
               apiService: apiService,
               backendManager: backendManager,
             ),
-            update: (context, config, data, solver) => solver!..update(config, data),
+            update: (context, config, data, solver) =>
+                solver!..update(config, data),
           ),
-          ChangeNotifierProxyProvider3<SolverState, DataState, AppConfigState, LayoutState>(
+          ChangeNotifierProxyProvider3<
+            SolverState,
+            DataState,
+            AppConfigState,
+            LayoutState
+          >(
             create: (context) => LayoutState(),
-            update: (context, solver, data, config, layout) => layout!..update(solver, data, config),
+            update: (context, solver, data, config, layout) =>
+                layout!..update(solver, data, config),
           ),
         ],
         child: const AcPlannerApp(),

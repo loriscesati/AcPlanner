@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:crypto/crypto.dart';
 import '../core/failure.dart';
 import '../core/constants.dart';
+import '../core/app_logger.dart';
 
 class ApiService {
   String _currentPort = AppConstants.backendPort.toString();
@@ -15,7 +16,7 @@ class ApiService {
 
   void updatePort(int port) {
     _currentPort = port.toString();
-    if (kDebugMode) print("ApiService: Base URL aggiornato a $baseUrl");
+    AppLogger.info('API', "Base URL aggiornato a $baseUrl");
   }
 
   Future<Result<bool>> checkHealth() async {
@@ -45,7 +46,7 @@ class ApiService {
 
     final currentMd5 = md5.convert(utf8.encode(body)).toString();
     final isDiff = currentMd5 != _lastPayloadMd5;
-    debugPrint('[PAYLOAD_SENT] md5=$currentMd5 changed=$isDiff');
+    AppLogger.trace('API', '[PAYLOAD_SENT] md5=$currentMd5 changed=$isDiff');
     _lastPayloadMd5 = currentMd5;
 
     _logRequest('POST', url, body);
@@ -53,7 +54,7 @@ class ApiService {
     try {
       final payloadBytes = utf8.encode(body).length;
       final source = repairAfterDrop ? "drag_drop" : "manual";
-      debugPrint('[OPTIMIZE_POST_START] source=$source taskCount=${tasks.length} payloadBytes=$payloadBytes');
+      AppLogger.info('API', '[OPTIMIZE_POST_START] source=$source taskCount=${tasks.length} payloadBytes=$payloadBytes');
 
       final response = await http.post(
         Uri.parse(url),
@@ -61,7 +62,7 @@ class ApiService {
         body: body,
       ).timeout(timeout);
 
-      debugPrint('[OPTIMIZE_POST_HTTP_RESPONSE] statusCode=${response.statusCode} bodyLength=${response.bodyBytes.length}');
+      AppLogger.trace('API', '[OPTIMIZE_POST_HTTP_RESPONSE] statusCode=${response.statusCode} bodyLength=${response.bodyBytes.length}');
       _logResponse('POST', url, response);
 
       if (response.statusCode == 200 || response.statusCode == 202) {
@@ -69,24 +70,24 @@ class ApiService {
           final decoded = json.decode(response.body);
           final jobId = decoded['job_id'];
           if (jobId == null || jobId.toString().isEmpty) {
-             debugPrint('[JOB_ID_INVALID] rawResponse=${response.body}');
+             AppLogger.error('API', '[JOB_ID_INVALID] rawResponse=${response.body}');
              return Result.error('ID Job non valido ricevuto dal backend');
           }
-          debugPrint('[OPTIMIZE_POST_PARSED] ok=true jobId=$jobId error=null');
+          AppLogger.info('API', '[OPTIMIZE_POST_PARSED] ok=true jobId=$jobId error=null');
           return Result.success(decoded);
         } catch (e, stack) {
           final stackTop = stack.toString().split('\n').first;
-          debugPrint('[OPTIMIZE_EXCEPTION] phase=parse type=${e.runtimeType} message="$e" stackTop="$stackTop"');
+          AppLogger.error('API', '[OPTIMIZE_EXCEPTION] phase=parse type=${e.runtimeType} message="$e" stackTop="$stackTop"');
           return Result.error('Errore durante il parsing della risposta', e);
         }
       } else {
         final errorMsg = _parseError(response);
-        debugPrint('[OPTIMIZE_POST_PARSED] ok=false jobId=null error="$errorMsg"');
+        AppLogger.warn('API', '[OPTIMIZE_POST_PARSED] ok=false jobId=null error="$errorMsg"');
         return Result.error(errorMsg);
       }
     } catch (e, stack) {
       final stackTop = stack.toString().split('\n').first;
-      debugPrint('[OPTIMIZE_EXCEPTION] phase=post type=${e.runtimeType} message="$e" stackTop="$stackTop"');
+      AppLogger.error('API', '[OPTIMIZE_EXCEPTION] phase=post type=${e.runtimeType} message="$e" stackTop="$stackTop"');
       return Result.error('Impossibile raggiungere il server backend. Verifica che sia avviato.', e);
     }
   }
@@ -107,7 +108,7 @@ class ApiService {
       }
     } catch (e, stack) {
       final stackTop = stack.toString().split('\n').first;
-      debugPrint('[OPTIMIZE_EXCEPTION] phase=poll type=${e.runtimeType} message="$e" stackTop="$stackTop"');
+      AppLogger.error('API', '[OPTIMIZE_EXCEPTION] phase=poll type=${e.runtimeType} message="$e" stackTop="$stackTop"');
       return Result.error('Errore di comunicazione durante il controllo stato job', e);
     }
   }
@@ -152,25 +153,21 @@ class ApiService {
 
 
   void _logRequest(String method, String url, [String? body]) {
-    if (kDebugMode) {
-      print('HTTP REQ: $method $url');
-      if (body != null && body.length < 500) print('Body: $body');
-    }
+    AppLogger.trace('API', 'HTTP REQ: $method $url');
+    if (body != null && body.length < 500) AppLogger.trace('API', 'Body: $body');
   }
 
   void _logResponse(String method, String url, http.Response response, {bool logBody = true}) {
-    if (kDebugMode) {
-      print('HTTP RES: ${response.statusCode} $method $url');
-      if (logBody) {
-        if (response.body.length < 1000) print('Body: ${response.body}');
-      } else {
-        // Log compatto se invariato
-        try {
-          final data = json.decode(response.body);
-          print('STATUS unchanged: ${data['status']} ${data['progress']}%');
-        } catch (_) {
-          print('STATUS unchanged (payload non decodificabile)');
-        }
+    AppLogger.trace('API', 'HTTP RES: ${response.statusCode} $method $url');
+    if (logBody) {
+      if (response.body.length < 1000) AppLogger.trace('API', 'Body: ${response.body}');
+    } else {
+      // Log compatto se invariato
+      try {
+        final data = json.decode(response.body);
+        AppLogger.trace('API', 'STATUS unchanged: ${data['status']} ${data['progress']}%');
+      } catch (_) {
+        AppLogger.trace('API', 'STATUS unchanged (payload non decodificabile)');
       }
     }
   }

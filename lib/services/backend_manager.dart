@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../core/constants.dart';
+import '../core/app_logger.dart';
 
 class BackendManager {
   Process? _process;
@@ -21,7 +22,7 @@ class BackendManager {
       List<String> args = [];
 
       if (kDebugMode) {
-        debugPrint('[BACKEND MANAGER] Ricerca cartella backend in modalità DEBUG...');
+        AppLogger.info('BACKEND', 'Ricerca cartella backend in modalità DEBUG...');
         Directory? backendDir;
         
         // Euristiche di ricerca per trovare la root del progetto
@@ -56,25 +57,24 @@ class BackendManager {
           }
           if (backendDir != null) break;
         }
-
         if (backendDir == null) {
           final errorMsg = "CARTELLA BACKEND NON TROVATA!\n\n"
               "L'applicazione non riesce a trovare la cartella 'backend' necessaria per il calcolo.\n"
               "Percorsi analizzati (risalendo alla root):\n"
               "${attemptedPaths.take(5).join('\n')}\n...\n\n"
               "Assicurati che la cartella 'backend' sia presente nella root del progetto.";
-          debugPrint('[BACKEND ERROR] $errorMsg');
+          AppLogger.error('BACKEND', errorMsg);
           throw Exception(errorMsg);
         }
         
         execPath = AppConstants.pythonCommand;
         args = ['main.py'];
-        workingDir = backendDir.path;
-        debugPrint('[BACKEND START] Path trovato: ${backendDir.path}');
-        debugPrint('[BACKEND START] Comando: $execPath ${args.join(' ')}');
+        workingDir = backendDir!.path;
+        AppLogger.info('BACKEND', 'Path trovato: ${backendDir!.path}');
+        AppLogger.info('BACKEND', 'Comando: $execPath ${args.join(' ')}');
       } else {
         // MODALITÀ RELEASE: Estraiamo l'eseguibile dagli asset e lo lanciamo
-        debugPrint('[BACKEND MANAGER] Avvio in modalità RELEASE...');
+        AppLogger.info('BACKEND', 'Avvio in modalità RELEASE...');
         final appDir = await getApplicationSupportDirectory();
         final exeFile = File('${appDir.path}${Platform.pathSeparator}ac_backend.exe');
 
@@ -82,18 +82,18 @@ class BackendManager {
         final assetLength = byteData.lengthInBytes;
 
         if (!await exeFile.exists() || await exeFile.length() != assetLength) {
-          debugPrint('Aggiornamento/Estrazione backend standalone dagli asset (Dimensione: $assetLength bytes)...');
+          AppLogger.info('BACKEND', 'Aggiornamento/Estrazione backend standalone dagli asset (Dimensione: $assetLength bytes)...');
           await exeFile.writeAsBytes(
             byteData.buffer.asUint8List(byteData.offsetInBytes, byteData.lengthInBytes),
             flush: true,
           );
-          debugPrint('Aggiornamento completato: ${exeFile.path}');
+          AppLogger.info('BACKEND', 'Aggiornamento completato: ${exeFile.path}');
         }
 
         execPath = exeFile.path;
         args = [];
         workingDir = appDir.path;
-        debugPrint('[BACKEND START RELEASE] Path: $execPath');
+        AppLogger.info('BACKEND', 'Path: $execPath');
       }
 
       _process = await Process.start(
@@ -105,7 +105,7 @@ class BackendManager {
 
       // Usiamo LineSplitter per leggere l'output riga per riga in modo robusto
       _process!.stdout.transform(utf8.decoder).transform(LineSplitter()).listen((line) {
-        if (kDebugMode && line.isNotEmpty) debugPrint('Backend Log: $line');
+        if (line.isNotEmpty) AppLogger.trace('BACKEND', 'Backend Log: $line');
         
         // Handshake della porta
         if (line.contains("ACPLANNER_PORT:")) {
@@ -118,11 +118,11 @@ class BackendManager {
       });
 
       _process!.stderr.transform(utf8.decoder).transform(LineSplitter()).listen((line) {
-        if (kDebugMode && line.isNotEmpty) debugPrint('Backend Error: $line');
+        if (line.isNotEmpty) AppLogger.warn('BACKEND', 'Backend Error: $line');
       });
 
       _process!.exitCode.then((code) {
-        if (kDebugMode) debugPrint('Backend terminato con codice: $code');
+        AppLogger.info('BACKEND', 'Backend terminato con codice: $code');
         _process = null;
         if (!(_portCompleter?.isCompleted ?? true)) {
           _portCompleter!.completeError("Backend terminato con codice $code");
@@ -141,7 +141,7 @@ class BackendManager {
       );
 
     } catch (e) {
-      if (kDebugMode) debugPrint('Eccezione durante l\'avvio del backend: $e');
+      AppLogger.error('BACKEND', 'Eccezione durante l\'avvio del backend: $e');
       _process = null;
       rethrow;
     }
@@ -179,24 +179,24 @@ class BackendManager {
         }
 
         if (pids.isEmpty) {
-          if (kDebugMode) debugPrint("Nessun processo trovato sulla porta $port.");
+          AppLogger.info('BACKEND', "Nessun processo trovato sulla porta $port.");
           return;
         }
 
         // 2. Kill dei PID trovati
         for (var pid in pids) {
-          if (kDebugMode) debugPrint("Tentativo chiusura forzata processo PID: $pid");
+          AppLogger.info('BACKEND', "Tentativo chiusura forzata processo PID: $pid");
           await Process.run('taskkill', ['/F', '/T', '/PID', pid]);
         }
         
         // 3. Piccolo delay per rilascio socket
         await Future.delayed(const Duration(seconds: 1));
-        if (kDebugMode) debugPrint("Pulizia porta $port completata.");
+        AppLogger.info('BACKEND', "Pulizia porta $port completata.");
       } else {
         await Process.run('fuser', ['-k', '$port/tcp']);
       }
     } catch (e) {
-      if (kDebugMode) debugPrint("Errore durante la pulizia dei processi: $e");
+      AppLogger.error('BACKEND', "Errore durante la pulizia dei processi: $e");
     }
   }
 }

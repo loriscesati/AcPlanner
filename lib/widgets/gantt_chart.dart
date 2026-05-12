@@ -1,6 +1,6 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
@@ -94,7 +94,7 @@ class _GanttChartState extends State<GanttChart> {
       };
       _selectionScope = SelectionScope.single;
     });
-    debugPrint('[CELL_SELECT] taskId=$taskId date=${date.toIso8601String().split('T')[0]} colIndex=$colIndex action=selected');
+    AppLogger.trace('GANTT', '[CELL_SELECT] taskId=$taskId date=${date.toIso8601String().split('T')[0]} colIndex=$colIndex action=selected');
   }
 
   /// Selects all slots of the same taskId on the same day (block selection).
@@ -115,7 +115,7 @@ class _GanttChartState extends State<GanttChart> {
       _selectionScope = SelectionScope.day;
     });
     final slots = block.map((c) => c.colIndex).toList()..sort();
-    debugPrint('[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots');
+    AppLogger.trace('GANTT', '[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots');
   }
 
   /// Selects all cells of [taskId] across days (cross-day block).
@@ -155,7 +155,7 @@ class _GanttChartState extends State<GanttChart> {
   void _clearSelection() {
     if (_selectedCells.isEmpty) return; // Nothing to clear
     setState(() => _selectedCells = {});
-    debugPrint('[CELL_SELECT] taskId=null date=null colIndex=null action=cleared');
+    AppLogger.trace('GANTT', '[CELL_SELECT] taskId=null date=null colIndex=null action=cleared');
   }
 
   void _handleZoomIn() {
@@ -282,7 +282,7 @@ class _GanttChartState extends State<GanttChart> {
 
                         if (_hoveredDate != dayLayout.date) {
                           setState(() => _hoveredDate = dayLayout.date);
-                          debugPrint('[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
+                          AppLogger.trace('GANTT', '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
                         }
                         return isValid;
                       },
@@ -322,7 +322,7 @@ class _GanttChartState extends State<GanttChart> {
                             
                             // Procedi all'aggiornamento (Step 3B)
                             // Per ora logghiamo solo l'intento come richiesto
-                            debugPrint('[DND_EDIT_PREVIEW] taskId=$taskId targetDate=${result.targetDate} mode=${result.mode}');
+                            AppLogger.trace('GANTT', '[DND_EDIT_PREVIEW] taskId=$taskId targetDate=${result.targetDate} mode=${result.mode}');
                             
                             solver.unlockSolver("confirmed");
                             dataState.applyDropAction(
@@ -419,7 +419,7 @@ class _GanttChartState extends State<GanttChart> {
 
                       if (_hoveredDate != dayLayout.date) {
                         setState(() => _hoveredDate = dayLayout.date);
-                        debugPrint('[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
+                        AppLogger.trace('GANTT', '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}');
                       }
                       return isValid;
                     },
@@ -656,7 +656,7 @@ class _GanttChartState extends State<GanttChart> {
         setState(() => _isDragging = true);
         context.read<SolverState>().lockSolver(cell.taskId!);
         final dates = _selectedCells.map((s) => s.date.toIso8601String().split('T')[0]).toSet().toList()..sort();
-        debugPrint('[DND_DRAG_START] taskId=${cell.taskId} selectionScope=${_selectionScope.name} fromDate=${date.toIso8601String().split('T')[0]} selectedDays=$dates cellCount=${_selectedCells.length}');
+        AppLogger.trace('GANTT', '[DND_DRAG_START] taskId=${cell.taskId} selectionScope=${_selectionScope.name} fromDate=${date.toIso8601String().split('T')[0]} selectedDays=$dates cellCount=${_selectedCells.length}');
       },
       onDragEnd: (details) {
         final solver = context.read<SolverState>();
@@ -667,7 +667,7 @@ class _GanttChartState extends State<GanttChart> {
         if (!details.wasAccepted) {
           solver.unlockSolver("cancelled");
         }
-        debugPrint('[DND_DRAG_END] taskId=${cell.taskId} fromDate=${date.toIso8601String().split('T')[0]} targetDate=${_hoveredDate?.toIso8601String().split('T')[0]} dropped=${details.wasAccepted}');
+        AppLogger.trace('GANTT', '[DND_DRAG_END] taskId=${cell.taskId} fromDate=${date.toIso8601String().split('T')[0]} targetDate=${_hoveredDate?.toIso8601String().split('T')[0]} dropped=${details.wasAccepted}');
       },
       feedback: Opacity(
         opacity: 0.6,

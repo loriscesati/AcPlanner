@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import '../services/settings_service.dart';
 import '../models/planner_models.dart';
+import '../core/app_logger.dart';
 
 class AppConfigState extends ChangeNotifier {
   final SettingsService _settingsService;
@@ -85,26 +87,26 @@ class AppConfigState extends ChangeNotifier {
         final loadedConfig = SolverWeightsConfig.fromJson(decoded);
         
         if (loadedConfig.version < SolverWeightsConfig.currentVersion) {
-          debugPrint("[CONFIG STATE] Versione obsoleta (${loadedConfig.version} < ${SolverWeightsConfig.currentVersion}), reset a default...");
+          AppLogger.info('CONFIG', "Versione obsoleta (${loadedConfig.version} < ${SolverWeightsConfig.currentVersion}), reset a default...");
           _weightsConfig = SolverWeightsConfig.defaultConfig();
           _saveWeightsToConfig();
         } else {
           _weightsConfig = loadedConfig;
-          debugPrint("[CONFIG STATE] Pesi caricati con successo (Versione: ${_weightsConfig.version}).");
+          AppLogger.info('CONFIG', "Pesi caricati con successo (Versione: ${_weightsConfig.version}).");
         }
       } catch (e) {
-        debugPrint("[CONFIG STATE] Errore nel caricamento dei pesi (fallback a default): $e");
+        AppLogger.error('CONFIG', "Errore nel caricamento dei pesi (fallback a default): $e");
         _weightsConfig = SolverWeightsConfig.defaultConfig();
       }
     } else {
-      debugPrint("[CONFIG STATE] Nessuna configurazione pesi trovata su disco, uso i default.");
+      AppLogger.info('CONFIG', "Nessuna configurazione pesi trovata su disco, uso i default.");
       _weightsConfig = SolverWeightsConfig.defaultConfig();
     }
   }
 
   void _saveWeightsToConfig() {
     final json = jsonEncode(_weightsConfig.toJson());
-    debugPrint("[CONFIG STATE] Salvataggio pesi su disco: $json");
+    AppLogger.info('CONFIG', "Salvataggio pesi su disco: $json");
     _settingsService.setWeightsConfig(json);
   }
 
@@ -160,7 +162,7 @@ class AppConfigState extends ChangeNotifier {
 
 
   void updateWeights(SolverWeightsConfig newConfig) {
-    debugPrint("[CONFIG STATE] Ricevuto updateWeights. Nuovi pesi: ${newConfig.toJson()}");
+    AppLogger.info('CONFIG', "Ricevuto updateWeights. Nuovi pesi: ${newConfig.toJson()}");
     _weightsConfig = newConfig;
     _saveWeightsToConfig();
     
@@ -170,12 +172,12 @@ class AppConfigState extends ChangeNotifier {
     bool isMatch = true;
     expectedJson.forEach((key, value) {
       if (currentJson[key] != value) {
-        debugPrint("[VERIFICA PERSISTENZA] MISMATCH rilevato per $key: atteso $value, trovato ${currentJson[key]}");
+        AppLogger.warn('CONFIG', "[VERIFICA PERSISTENZA] MISMATCH rilevato per $key: atteso $value, trovato ${currentJson[key]}");
         isMatch = false;
       }
     });
     if (isMatch) {
-      debugPrint("[VERIFICA PERSISTENZA] Modello centrale aggiornato correttamente.");
+      AppLogger.info('CONFIG', "[VERIFICA PERSISTENZA] Modello centrale aggiornato correttamente.");
     }
     
     notifyListeners();
@@ -188,7 +190,7 @@ class AppConfigState extends ChangeNotifier {
   }
 
   void updateTuningParameter(String key, dynamic value) {
-    debugPrint("[CONFIG STATE] updateTuningParameter (delegato a weights): $key = $value");
+    AppLogger.info('CONFIG', "updateTuningParameter (delegato a weights): $key = $value");
     updateSolverWeight(key, value);
   }
 
@@ -217,7 +219,7 @@ class AppConfigState extends ChangeNotifier {
         if (isModified(meta.key)) return true;
       }
     } catch (e) {
-      debugPrint("Errore nel calcolo isConfigCustom: $e");
+      AppLogger.error('CONFIG', "Errore nel calcolo isConfigCustom: $e");
     }
     return false;
   }
@@ -290,7 +292,7 @@ class AppConfigState extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      debugPrint("Errore import settings: $e");
+      AppLogger.error('CONFIG', "Errore import settings: $e");
       return false;
     }
   }

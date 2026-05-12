@@ -38,14 +38,14 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
     current_payload = request.model_dump_json()
     current_md5 = hashlib.md5(current_payload.encode()).hexdigest()
     is_diff = current_md5 != last_payload_md5
-    logger.info(f"[PAYLOAD_RECEIVED] md5={current_md5} changed={is_diff}")
-    logger.info(f"[PAYLOAD_MAXTIME] solver_received={request.settings.max_time_in_seconds}")
-    logger.info(f"[JOB_TYPE] type={'repair' if request.repair_after_drop else 'full'}")
+    logger.debug(f"[PAYLOAD_RECEIVED] md5={current_md5} changed={is_diff}")
+    logger.debug(f"[PAYLOAD_MAXTIME] solver_received={request.settings.max_time_in_seconds}")
+    logger.debug(f"[JOB_TYPE] type={'repair' if request.repair_after_drop else 'full'}")
     last_payload_md5 = current_md5
 
     # Backend Task State Logging
     for task in request.tasks:
-        logger.info(f"[BACKEND_TASK_RECEIVED] taskId={task.ID_Task} is_fixed={task.IsFixed} start_date_userj={task.StartDate_User_j} preferred_start_date={task.preferredStartDate}")
+        logger.debug(f"[BACKEND_TASK_RECEIVED] taskId={task.ID_Task} is_fixed={task.IsFixed} start_date_userj={task.StartDate_User_j} preferred_start_date={task.preferredStartDate}")
         if task.preferredStartDate:
             logger.info(f"[REPAIR_REQUEST] taskId={task.ID_Task} preferred_start_date={task.preferredStartDate} is_fixed={task.IsFixed} start_date_user={task.StartDate_User_j}")
 

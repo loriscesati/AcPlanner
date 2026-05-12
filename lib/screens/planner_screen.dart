@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../state/data_state.dart';
@@ -140,7 +142,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   Future<void> _generatePlanning() async {
     try {
-      debugPrint("Avvio ottimizzazione agenda...");
+      AppLogger.info('PLANNER', "Avvio ottimizzazione agenda...");
       final solver = context.read<SolverState>();
       final success = await solver.optimize();
       if (success && mounted) {
@@ -201,8 +203,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
         );
       }
     } catch (e, stack) {
-      debugPrint("CRITICAL ERROR durante ottimizzazione: $e");
-      debugPrint(stack.toString());
+      AppLogger.error('PLANNER', "CRITICAL ERROR durante ottimizzazione: $e");
+      AppLogger.error('PLANNER', stack.toString());
       if (mounted) _showErrorSnackBar("Errore interno durante il calcolo: $e");
     }
   }
@@ -625,7 +627,7 @@ class _OptimizationOverlayState extends State<OptimizationOverlay> {
   @override
   void initState() {
     super.initState();
-    debugPrint('[OPTIMIZATION_OVERLAY_OPEN] jobId=${widget.solver.jobId ?? "null"} progress=${widget.solver.displayProgress.value}');
+    AppLogger.trace('PLANNER', '[OPTIMIZATION_OVERLAY_OPEN] jobId=${widget.solver.jobId ?? "null"} progress=${widget.solver.displayProgress.value}');
     if (widget.solver.jobStatus == JobStatus.processing) {
       _startTimer();
     }

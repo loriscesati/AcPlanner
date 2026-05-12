@@ -22,7 +22,7 @@ class ModelBuilder:
         self._add_global_constraints()
 
     def _create_variables_and_constraints(self):
-        logger.info(f"[TRACE_STEP_1.1] Inizio creazione variabili per {len(self.ctx.request.tasks)} task...")
+        logger.debug(f"[TRACE_STEP_1.1] Inizio creazione variabili per {len(self.ctx.request.tasks)} task...")
         
         h_max_scaled = int(self.ctx.request.settings.H_max * self.ctx.scale)
         n_max = self.ctx.request.settings.N_max
@@ -30,7 +30,7 @@ class ModelBuilder:
 
         try:
             for t_idx, task in enumerate(self.ctx.request.tasks):
-                if t_idx % 10 == 0: logger.info(f"[TRACE_STEP_1.2] Creazione variabili task {t_idx}/{len(self.ctx.request.tasks)}...")
+                if t_idx % 10 == 0: logger.debug(f"[TRACE_STEP_1.2] Creazione variabili task {t_idx}/{len(self.ctx.request.tasks)}...")
                 
                 w_scaled = max(0, int(task.W_j * buffer * self.ctx.scale))
                 travel_h_scaled = int((task.Travel_Time or 0) * self.ctx.scale)
@@ -135,14 +135,14 @@ class ModelBuilder:
                 if task.Preemption_Lock:
                     self._add_preemption_lock_constraint(t_idx, daily_work_bools)
 
-            logger.info("[TRACE_STEP_1.2] Creazione variabili completata con successo")
+            logger.debug("[TRACE_STEP_1.2] Creazione variabili completata con successo")
         except Exception as e:
             logger.error(f"[TRACE_STEP_1_ERROR] Errore fatale: {e}")
             logger.error(traceback.format_exc())
             raise e
 
     def _add_global_constraints(self):
-        logger.info("[TRACE_STEP_2] Inizio aggiunta vincoli globali...")
+        logger.debug("[TRACE_STEP_2] Inizio aggiunta vincoli globali...")
         n_max = self.ctx.request.settings.N_max
         n_vans = self.ctx.request.settings.N_vans
         h_max_scaled = int(self.ctx.request.settings.H_max * self.ctx.scale)

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import '../models/planner_models.dart';
 import '../core/failure.dart';
 import '../services/excel_parser_service.dart';
@@ -114,9 +116,9 @@ class DataState extends ChangeNotifier {
         preferredStartDate: null,
       );
       
-      debugPrint('[DND_EDIT_HARD] taskId=$taskId targetDate=$dateStr splitOnly=$isSplit');
-      debugPrint('[DND_EDIT_HARD] oldIsFixed=$oldIsFixed oldStartDate=$oldStart');
-      debugPrint('[DND_DATA_CHANGED] taskId=$taskId mode=hard newState=Fixed($dateStr)');
+      AppLogger.info('DATA', '[DND_EDIT_HARD] taskId=$taskId targetDate=$dateStr splitOnly=$isSplit');
+      AppLogger.info('DATA', '[DND_EDIT_HARD] oldIsFixed=$oldIsFixed oldStartDate=$oldStart');
+      AppLogger.info('DATA', '[DND_DATA_CHANGED] taskId=$taskId mode=hard newState=Fixed($dateStr)');
     } else {
       // 📌 Mobile: preferredStartDate=targetDay, IsFixed=false (NON toccare se era già true)
       final oldPreferred = task.preferredStartDate;
@@ -127,25 +129,25 @@ class DataState extends ChangeNotifier {
         startDateUserJ: task.isFixed ? task.startDateUserJ : null, // Se mobile e non fisso, puliamo lo start hard
       );
       
-      debugPrint('[DND_EDIT_SOFT] taskId=$taskId targetDate=$dateStr splitOnly=$isSplit');
-      debugPrint('[DND_EDIT_SOFT] oldPreferredDate=$oldPreferred');
-      debugPrint('[DND_DATA_CHANGED] taskId=$taskId mode=soft newState=Preferred($dateStr)');
+      AppLogger.info('DATA', '[DND_EDIT_SOFT] taskId=$taskId targetDate=$dateStr splitOnly=$isSplit');
+      AppLogger.info('DATA', '[DND_EDIT_SOFT] oldPreferredDate=$oldPreferred');
+      AppLogger.info('DATA', '[DND_DATA_CHANGED] taskId=$taskId mode=soft newState=Preferred($dateStr)');
     }
 
-    debugPrint('[DATA_CHANGED_AT] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
+    AppLogger.trace('DATA', '[DATA_CHANGED_AT] timestamp=${DateTime.now().toIso8601String()} taskId=$taskId');
     notifyListeners();
   }
 
   Future<bool> loadFile(String filePath, String? Function(dynamic) dueDateFormatter) async {
     _lastError = null;
-    debugPrint("Caricamento locale del file: $filePath");
+    AppLogger.info('DATA', "Caricamento locale del file: $filePath");
     
     try {
       final rawRows = ExcelParserService.readExcelRows(filePath);
-      debugPrint("Ricevute ${rawRows.length} righe dal file Excel.");
+      AppLogger.info('DATA', "Ricevute ${rawRows.length} righe dal file Excel.");
       
       final tasks = ExcelParserService.parseTasks(rawRows, dueDateFormatter);
-      debugPrint("Parsati ${tasks.length} task validi.");
+      AppLogger.info('DATA', "Parsati ${tasks.length} task validi.");
 
       if (rawRows.isNotEmpty) {
         _headers = rawRows.first.keys.toList();
@@ -156,7 +158,7 @@ class DataState extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
-      debugPrint("Errore loadFile locale: $e");
+      AppLogger.error('DATA', "Errore loadFile locale: $e");
       _lastError = Failure("Errore durante la lettura del file Excel: $e");
       notifyListeners();
       return false;

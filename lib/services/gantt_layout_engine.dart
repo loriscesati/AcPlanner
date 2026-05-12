@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../core/app_logger.dart';
 import '../models/planner_models.dart';
 import '../core/date_utils.dart';
 
@@ -112,7 +113,7 @@ class GanttLayoutEngine {
       final List slots = rawSlots ?? [];
 
       if (slots.length > nMax) {
-        debugPrint("WARNING: slots.length (${slots.length}) > nMax ($nMax) on $dateStr. Truncating.");
+        AppLogger.warn('GANTT', "slots.length (${slots.length}) > nMax ($nMax) on $dateStr. Truncating.");
       }
 
       final List<GanttCellLayout> cells = [];
@@ -205,7 +206,7 @@ class GanttLayoutEngine {
       assert(totalSpanCols == nMax, 'Total spanCols ($totalSpanCols) must be equal to nMax ($nMax)');
 
       final logStr = mergedCells.map((c) => '${c.taskId ?? c.type.name}x${c.spanCols}').join(', ');
-      debugPrint('MERGE day=$dateStr: [$logStr]');
+      AppLogger.trace('GANTT', 'MERGE day=$dateStr: [$logStr]');
 
       days.add(GanttDayLayout(date: date, cells: mergedCells));
     }

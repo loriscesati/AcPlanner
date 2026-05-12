@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../state/app_config_state.dart';
 import '../models/planner_models.dart';
+import '../core/app_logger.dart';
 
 class SolverTuningDialog extends StatefulWidget {
   const SolverTuningDialog({super.key});
@@ -20,11 +21,7 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
     if (!_initialized) {
       final config = context.read<AppConfigState>();
       _localWeights = config.weightsConfig.toJson();
-
-      debugPrint(
-        "[TUNING DIALOG] Inizializzato con pesi: ${config.weightsConfig.toJson()}",
-      );
-
+      AppLogger.trace('CONFIG', "Tuning Dialog inizializzato con pesi: ${config.weightsConfig.toJson()}");
       _initialized = true;
     }
   }
@@ -276,9 +273,7 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
                   ),
                   ElevatedButton(
                     onPressed: () {
-                      debugPrint(
-                        "[TUNING DIALOG] Click su Salva. Valori locali: $_localWeights",
-                      );
+                      AppLogger.info('CONFIG', "Tuning Dialog: Click su Salva. Valori locali: $_localWeights");
                       // Applichiamo i cambiamenti allo stato globale
                       config.updateWeights(
                         SolverWeightsConfig.fromJson(_localWeights),

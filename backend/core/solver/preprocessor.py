@@ -128,7 +128,7 @@ class Preprocessor:
                     start_dt = datetime.datetime.fromisoformat(task.StartDate_User_j.split('T')[0])
                     if start_dt < tf_dt:
                         task.IsFixed = True
-                        logger.info(f"Task {task.ID_Task} fissato automaticamente (pre-fence)")
+                        logger.debug(f"Task {task.ID_Task} fissato automaticamente (pre-fence)")
                 except: pass
 
             fixed_day = self._get_fixed_day_offset(task)

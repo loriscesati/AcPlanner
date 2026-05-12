@@ -40,7 +40,7 @@ class ObjectiveBuilder:
         objective_terms = []
         is_completed_vars = list(self.ctx.is_completed.values())
         
-        logger.info(f"[SOLVER] Building Objective with Weights: {self.weights}")
+        logger.debug(f"[SOLVER] Building Objective with Weights: {self.weights}")
         
         self._add_tier_1_completion(objective_terms)
         self._add_tier_2_deadlines_and_pins(objective_terms)
