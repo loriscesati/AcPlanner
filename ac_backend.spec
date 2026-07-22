@@ -1,13 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
+
+
 from PyInstaller.utils.hooks import collect_all
 
-# Raccoglie tutte le dipendenze di OR-Tools in modo esplicito
 datas, binaries, hiddenimports = collect_all('ortools')
 
-block_cipher = None
+# Aggiunge le librerie di runtime di sistema se presenti
+binaries += [
+    ('C:\\Windows\\System32\\vcruntime140.dll', '.'),
+    ('C:\\Windows\\System32\\vcruntime140_1.dll', '.'),
+    ('C:\\Windows\\System32\\msvcp140.dll', '.')
+]
 
 a = Analysis(
-    ['main.py'],
+    ['backend\\main.py'],
     pathex=[],
     binaries=binaries,
     datas=datas,
@@ -15,19 +21,16 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
+    excludes=['tensorflow', 'tensorboard', 'torch', 'cv2', 'transformers', 'matplotlib', 'PIL', 'tkinter', 'tk', 'notebook', 'nbconvert', 'nbformat', 'IPython', 'jedi'],
     noarchive=False,
+    optimize=0,
 )
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
-    a.zipfiles,
     a.datas,
     [],
     name='ac_backend',
@@ -37,7 +40,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,
+    console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

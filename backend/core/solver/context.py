@@ -1,7 +1,7 @@
 import datetime
 from typing import Dict, List, Any, Tuple, Optional
 from ortools.sat.python import cp_model
-from models import OptimizationRequest, TaskInput, CapacityModifier
+from models import OptimizationRequest, CapacityModifier
 
 class SolverContext:
     """
@@ -17,34 +17,33 @@ class SolverContext:
         self.start_date: Optional[datetime.datetime] = None
         self.horizon_days: int = 0
         self.workable_days: List[int] = []
+        self.workable_days_set = set()
         self.business_days: List[int] = []
         
         # Variabili del Modello (Mappature)
-        self.tech_task_assigned: Dict[Tuple[int, int, int], cp_model.BoolVar] = {} 
-        self.tech_task_hours: Dict[Tuple[int, int, int], cp_model.IntVar] = {}    
+        self.assigned_techs: Dict[Tuple[int, int], cp_model.IntVar] = {}
+        self.assigned_vans: Dict[Tuple[int, int], cp_model.IntVar] = {}
+        self.task_daily_hours: Dict[Tuple[int, int], cp_model.IntVar] = {}
         self.is_completed: Dict[int, cp_model.BoolVar] = {}
         self.task_working_on_day: Dict[Tuple[int, int], cp_model.BoolVar] = {}
         self.task_daily_bools: Dict[int, List[cp_model.BoolVar]] = {}
-        self.task_is_started: Dict[int, cp_model.BoolVar] = {}
-        self.stuck_penalties: Dict[Any, cp_model.BoolVar] = {}
-        
-        # Variabili Underfill
-        self.underfill_vars: Dict[Tuple[int, int], cp_model.IntVar] = {}
-        self.has_terminal_task_vars: Dict[Tuple[int, int], cp_model.BoolVar] = {}
-        self.terminal_underfill_vars: Dict[Tuple[int, int], cp_model.IntVar] = {}
-        self.nonterminal_underfill_vars: Dict[Tuple[int, int], cp_model.IntVar] = {}
-        self.is_terminal_day: Dict[Tuple[int, int], cp_model.BoolVar] = {}
-        
-        # Altri componenti e KPI
+        self.block_penalty_vars: Dict[int, cp_model.IntVar] = {}
+        self.num_blocks: Dict[int, cp_model.IntVar] = {}
+        self.split_gaps: Dict[str, cp_model.IntVar] = {}
+        self.start_A_vars: Dict[int, cp_model.IntVar] = {}
+        self.start_B_vars: Dict[int, cp_model.IntVar] = {}
+        self.interval_A_vars: Dict[int, cp_model.IntervalVar] = {}
+        self.interval_B_vars: Dict[int, cp_model.IntervalVar] = {}
+        self.perfect_fit_vars: Dict[int, cp_model.BoolVar] = {}
+        self.task_durations: Dict[int, int] = {}
+        # Categorie obj_components: una per ciascuno dei 3 soft constraints attivi
         self.obj_components: Dict[str, List[Tuple[Any, int]]] = {
-            "comp": [], "stuck": [], "snf": [], "early": [], 
-            "delay": [], "cont": [], "stab": [], "span": [], 
-            "conc": [], "travel": [], "parallel": [], "base": [],
-            "frag": [], "under": [], "pin": [], "under_term": [], "under_nonterm": []
+            "comp": [],         # Premio completamento lavoro (completion)
+            "frag": [],         # Penalità frammentazione (block_penalty_vars)
+            "homogeneity": [],  # Penalità disomogeneità settimanale
         }
         self.business_kpis: Dict[str, List[Any]] = {
-            "n_comp": [], "n_stuck": [], "n_snf": [], "h_delay": [],
-            "n_frag": [], "n_under": []
+            "n_comp": [],       # Numero cantieri completati
         }
         
         # Time Fence e Pre-processing
@@ -60,7 +59,11 @@ class SolverContext:
         date_str = date.strftime("%Y-%m-%d")
         mod = self.capacity_modifiers.get(date_str)
         
-        # 1. Straordinario (Override totale)
+        # 1. Chiusura Aziendale (Priorità assoluta)
+        if mod and mod.chiusura_aziendale:
+            return 0, 0
+            
+        # 2. Straordinario (Override totale)
         if mod and mod.straordinario:
             day_n_max = mod.straordinario.num_tecnici
             day_h_max_scaled = h_max_scaled
@@ -68,12 +71,8 @@ class SolverContext:
                 day_h_max_scaled //= 2
             return day_n_max, day_h_max_scaled
 
-        # 2. Weekend (Chiuso di base)
+        # 3. Weekend (Chiuso di base)
         if date.weekday() >= 5: # Sabato o Domenica
-            return 0, 0
-            
-        # 3. Chiusura Aziendale
-        if mod and mod.chiusura_aziendale:
             return 0, 0
             
         # 4. Giorno standard

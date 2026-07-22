@@ -1,5 +1,5 @@
 import datetime
-import logging
+import math
 from collections import defaultdict
 from typing import List, Dict, Any
 
@@ -7,225 +7,193 @@ from core.logger import get_logger
 
 logger = get_logger('UTILS')
 
-def _compute_overlap_score(candidate: List[int], anchor_cols: List[int], n_max: int) -> float:
-    """Calcola lo score di posizionamento basato su overlap e distanza dal centro/anchor."""
-    width = len(candidate)
-    overlap = len(set(candidate).intersection(set(anchor_cols)))
-    centroid = candidate[0] + (width - 1) / 2.0
-    if not anchor_cols:
-        distance = abs(centroid - n_max / 2.0)
-    else:
-        anchor_centroid = sum(anchor_cols) / len(anchor_cols)
-        distance = abs(centroid - anchor_centroid)
-    return overlap * 1000 - distance * 10
+# Costanti di allineamento e tolleranza (layout_solver.py deprecato e disattivato)
+COMPLETION_THRESHOLD = 0.99
+HOURS_ROUND_PRECISION = 2
+PROGRESS_ROUND_PRECISION = 4
+FLOAT_TOLERANCE = 1e-4
+DEFAULT_SHIFT_HOURS = 6.0
 
-def _assign_column_positions(blocks, anchors_overlap, n_max, limit, curr_date_str):
-    """Fase 2 e 3: Assegna i blocchi di task alle colonne libere del giorno."""
-    free_slots = list(range(limit))
-    current_day_layout = {i: None for i in range(n_max)}
-    assignment = {}
-    overlaps_debug = {}
-    frags_debug = 0
-    
-    for tid, entries in blocks:
-        width = len(entries)
-        anchor_cols = anchors_overlap[tid]
-        
-        best_interval = None
-        best_score = float('-inf')
-        best_dist_to_center = float('inf')
-        
-        for i in range(len(free_slots) - width + 1):
-            candidate = free_slots[i : i + width]
-            if candidate[-1] - candidate[0] + 1 == width:
-                score = _compute_overlap_score(candidate, anchor_cols, n_max)
-                centroid = candidate[0] + (width - 1) / 2.0
-                dist_to_center = abs(centroid - n_max / 2.0)
-                
-                if score > best_score:
-                    best_score = score
-                    best_dist_to_center = dist_to_center
-                    best_interval = candidate
-                elif score == best_score:
-                    if dist_to_center < best_dist_to_center:
-                        best_score = score
-                        best_dist_to_center = dist_to_center
-                        best_interval = candidate
-                            
-        if best_interval:
-            cols_to_use = best_interval
-            overlaps_debug[tid] = best_score
-        else:
-            # Fallback
-            free_set = set(free_slots)
-            fallback_interval = None
-            for start_col in range(limit - width + 1):
-                candidate = list(range(start_col, start_col + width))
-                if all(c in free_set for c in candidate):
-                    fallback_interval = candidate
-                    break
-            
-            if fallback_interval:
-                cols_to_use = fallback_interval
-                overlaps_debug[tid] = "FALLBACK_CONTIG"
+
+def _compute_task_progress_data(
+    schedule: List[Dict[str, Any]],
+    completed_task_ids: List[str],
+    task_map: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Pre-calcola il progresso di completamento e gli indicatori reale/solver per ogni cantiere."""
+    task_prog_data = {}
+    for tid in set(e['task_id'] for e in schedule):
+        task = task_map.get(tid)
+        target_days = 0
+        if task:
+            if getattr(task, 'custom_vector', None):
+                target_days = len(task.custom_vector)
             else:
-                logger.warning(f"FORCED FRAGMENTATION day={curr_date_str} task={tid} width={width}")
-                cols_to_use = free_slots[:width]
-                overlaps_debug[tid] = "FRAG"
-                frags_debug += 1
-            
-        for i, col in enumerate(cols_to_use):
-            assignment[col] = entries[i]
-            current_day_layout[col] = tid
-            if col in free_slots:
-                free_slots.remove(col)
-                
-    return assignment, current_day_layout, overlaps_debug, frags_debug
+                cap = task.get_cap_tecnici(DEFAULT_SHIFT_HOURS)
+                if cap > 0:
+                    target_days = int(math.ceil(task.W_j / (cap * DEFAULT_SHIFT_HOURS)))
+        if target_days <= 0:
+            target_days = len(set(e['date'] for e in schedule if e['task_id'] == tid)) or 1
 
-def align_schedule_to_matrix(schedule: List[Dict[str, Any]], completed_task_ids: List[str], start_date_str: str, horizon_days: int, tasks: List[Any] = None, buffer_time: float = 1.0, n_max: int = 10, techs_available: List[int] = None) -> List[Dict[str, Any]]:
+        worked_days = len(set(e['date'] for e in schedule if e['task_id'] == tid))
+        prog = round(worked_days / target_days, PROGRESS_ROUND_PRECISION)
+        is_solver = tid in completed_task_ids
+        is_real = is_solver or (prog >= COMPLETION_THRESHOLD)
+        task_prog_data[tid] = (is_solver, is_real, prog)
+    return task_prog_data
+
+
+def _allocate_visual_continuity_lanes(
+    entries_by_task: Dict[str, List[Dict[str, Any]]],
+    task_fabbisogno: Dict[str, int],
+    mappa_corsie_ieri: Dict[str, List[int]],
+    slots_oggi: List[Any],
+    mappa_corsie_oggi: Dict[str, List[int]],
+    limit: int,
+    task_prog_data: Dict[str, Any]
+) -> None:
+    """Fase 1: Ricolloca i task attivi nelle stesse corsie in cui si trovavano il giorno precedente per continuità visiva."""
+    for tid in entries_by_task:
+        if tid in mappa_corsie_ieri:
+            for indice in mappa_corsie_ieri[tid]:
+                if indice < limit and slots_oggi[indice] is None and task_fabbisogno[tid] > 0:
+                    e = entries_by_task[tid].pop(0)
+                    is_solver, is_real, prog = task_prog_data[tid]
+                    slots_oggi[indice] = {
+                        "task_id": tid,
+                        "hours": round(e['hours'], HOURS_ROUND_PRECISION),
+                        "tech": str(indice + 1),
+                        "is_completed_solver": is_solver,
+                        "is_completed_real": is_real,
+                        "progress_real": round(prog, PROGRESS_ROUND_PRECISION)
+                    }
+                    mappa_corsie_oggi.setdefault(tid, []).append(indice)
+                    task_fabbisogno[tid] -= 1
+
+
+def _fill_remaining_available_lanes(
+    entries_by_task: Dict[str, List[Dict[str, Any]]],
+    task_fabbisogno: Dict[str, int],
+    slots_oggi: List[Any],
+    mappa_corsie_oggi: Dict[str, List[int]],
+    limit: int,
+    task_prog_data: Dict[str, Any]
+) -> None:
+    """Fase 2: Assegna le prime corsie trasversali disponibili per i fabbisogni rimanenti dei cantieri."""
+    for tid, fabbisogno in list(task_fabbisogno.items()):
+        while fabbisogno > 0 and len(entries_by_task[tid]) > 0:
+            assigned_slot = None
+            for i in range(limit):
+                if slots_oggi[i] is None:
+                    assigned_slot = i
+                    break
+
+            if assigned_slot is None:
+                break
+
+            e = entries_by_task[tid].pop(0)
+            is_solver, is_real, prog = task_prog_data[tid]
+
+            slots_oggi[assigned_slot] = {
+                "task_id": tid,
+                "hours": round(e['hours'], HOURS_ROUND_PRECISION),
+                "tech": str(assigned_slot + 1),
+                "is_completed_solver": is_solver,
+                "is_completed_real": is_real,
+                "progress_real": round(prog, PROGRESS_ROUND_PRECISION)
+            }
+            mappa_corsie_oggi.setdefault(tid, []).append(assigned_slot)
+            fabbisogno -= 1
+            task_fabbisogno[tid] = fabbisogno
+
+
+def align_schedule_to_matrix(
+    schedule: List[Dict[str, Any]],
+    completed_task_ids: List[str],
+    start_date_str: str,
+    horizon_days: int,
+    tasks: List[Any] = None,
+    n_max: int = 10,
+    techs_available: List[int] = None
+) -> List[Dict[str, Any]]:
     """
-    Trasforma le assegnazioni del solver in una matrice a colonne FISSE (Nmax).
-    Algoritmo 'Anchor + Compaction' per massimizzare la coesione visiva e la stabilità verticale.
+    Mappa i dati pianificati sull'asse Y (corsie del Gantt) garantendo
+    continuità visiva e cardinalità multipla, traducendo fedelmente il modello greedy.
     """
-    # STEP 0 — Preparazione
-    if completed_task_ids is None: completed_task_ids = []
-    if techs_available is None: techs_available = [n_max] * horizon_days
-    
-    yy, mm = int(start_date_str[:2]), int(start_date_str[2:])
-    base_date = datetime.datetime(2000 + yy, mm, 1)
-    task_targets = {t.ID_Task: t.W_j * buffer_time for t in tasks} if tasks else {}
-    
+    completed_task_ids = completed_task_ids or []
+    techs_available = techs_available or [n_max] * horizon_days
+    base_date = datetime.datetime(2000 + int(start_date_str[:2]), int(start_date_str[2:]), 1)
+
+    task_map = {t.ID_Task: t for t in tasks} if tasks else {}
+    task_prog_data = _compute_task_progress_data(schedule, completed_task_ids, task_map)
+
     day_entries = defaultdict(list)
-    ore_fatte_per_task_tot = defaultdict(float)
     for e in schedule:
         day_entries[e['date']].append(e)
-        ore_fatte_per_task_tot[e['task_id']] += e['hours']
-        
-    prev_layout = {i: None for i in range(n_max)}
-    formatted_results = []
-    task_history = defaultdict(int)
-    
+
+    matrice_finale = []
+    mappa_corsie_ieri = {}
+
     for d in range(horizon_days):
         curr_date_str = (base_date + datetime.timedelta(days=d)).strftime("%Y-%m-%d")
-        day_data = day_entries[curr_date_str]
+        entries = day_entries[curr_date_str]
         limit = techs_available[d]
-        
-        # STEP 1 — Raggruppa per taskid e ordina
-        groups = defaultdict(list)
-        for e in day_data:
-            groups[e['task_id']].append(e)
-            
-        def sort_key(item):
-            tid, entries = item
-            history = task_history[tid]
-            width = len(entries)
-            return (-history, -width, str(tid))
-            
-        blocks = sorted(groups.items(), key=sort_key)
-        
-        # NUOVA FASE 2: ANCHOR BASATO SU OVERLAP
-        anchors_overlap = {}
-        for tid, _ in blocks:
-            prev_cols = [col for col, v in prev_layout.items() if v == tid]
-            anchors_overlap[tid] = sorted(prev_cols) if prev_cols else []
-                
-        # NUOVA FASE 3: POSIZIONAMENTO
-        assignment, current_day_layout, overlaps_debug, frags_debug = _assign_column_positions(
-            blocks, anchors_overlap, n_max, limit, curr_date_str
+
+        slots_oggi = [None] * n_max
+        mappa_corsie_oggi = {}
+
+        entries_by_task = defaultdict(list)
+        for e in entries:
+            entries_by_task[e['task_id']].append(e)
+
+        task_fabbisogno = {tid: len(entries_by_task[tid]) for tid in entries_by_task}
+
+        _allocate_visual_continuity_lanes(
+            entries_by_task, task_fabbisogno, mappa_corsie_ieri,
+            slots_oggi, mappa_corsie_oggi, limit, task_prog_data
         )
-            
-        # STEP 4 — Costruisci slots
-        slots = [None] * n_max
-        for i in range(n_max):
-            if i in assignment:
-                entry = assignment[i]
-                tid = entry['task_id']
-                target = task_targets.get(tid, 0)
-                prog = ore_fatte_per_task_tot[tid] / target if target > 0 else 0.0
-                
-                is_comp_solver = tid in completed_task_ids
-                is_comp_real = prog >= 0.99
-                
-                slots[i] = [{
-                    "task_id": tid,
-                    "hours": round(entry['hours'], 2),
-                    "tech": str(i + 1),
-                    "is_completed_solver": is_comp_solver,
-                    "is_completed_real": is_comp_real,
-                    "progress_real": round(prog, 4)
-                }]
-                
-                if is_comp_solver != is_comp_real:
-                    logger.debug(f"[KPI_EOM_CHECK] taskId={tid} isCompletedSolver={is_comp_solver} isCompletedReal={is_comp_real} progress={round(prog, 4)} target={round(target, 2)}")
-            
-        formatted_results.append({"date": curr_date_str, "slots": slots})
-        before_str = "[" + "|".join((str(prev_layout.get(i))[:4] if prev_layout.get(i) else ".") for i in range(n_max)) + "]"
-        after_str = "[" + "|".join((str(current_day_layout.get(i))[:4] if current_day_layout.get(i) else ".") for i in range(n_max)) + "]"
-        
-        prev_layout = {col: tid for col, tid in current_day_layout.items() if tid is not None}
-        
-        for tid in groups:
-            task_history[tid] += 1
-        for tid in list(task_history.keys()):
-            if tid not in groups:
-                task_history[tid] = 0
-                
-        blocks_str = ", ".join(f"{tid}x{len(entries)}" for tid, entries in blocks)
-        overlaps_str = ", ".join(f"{tid}:{score}" for tid, score in overlaps_debug.items())
-        
-        logger.debug(f"BEFORE:   {before_str}")
-        logger.debug(f"AFTER:    {after_str}")
-        logger.debug(f"BLOCKS:   {blocks_str}")
-        logger.debug(f"OVERLAPS: {overlaps_str}")
-        logger.debug(f"FRAGS:    {frags_debug}")
-        logger.debug(f"HISTORY:  { {tid: days for tid, days in task_history.items() if days > 0} }")
-        
-    # STEP 6 — Validazione
-    if not validate_post_processing(schedule, formatted_results, n_max, techs_available):
-        logger.critical("Sanity Check FAILED. Emergency fallback to raw mapping.")
-        return fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_task_ids, task_targets, techs_available)
-        
-    return formatted_results
+
+        _fill_remaining_available_lanes(
+            entries_by_task, task_fabbisogno, slots_oggi,
+            mappa_corsie_oggi, limit, task_prog_data
+        )
+
+        matrice_finale.append({"date": curr_date_str, "slots": slots_oggi})
+        mappa_corsie_ieri = mappa_corsie_oggi
+
+    # Validazione di sicurezza post-processing (Sanity Check)
+    if not validate_post_processing(schedule, matrice_finale, n_max, techs_available):
+        logger.critical("POSTPROC_VALIDATE_FAIL Sanity Check FAILED. Emergency fallback to raw mapping.")
+        return fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_task_ids, task_map, techs_available)
+
+    return matrice_finale
 
 def validate_post_processing(raw_schedule: List[Dict[str, Any]], formatted_results: List[Dict[str, Any]], n_max: int, techs_available: List[int]) -> bool:
     """Verifica l'integrità assoluta dei dati."""
     try:
-        raw_hours_per_day_task = defaultdict(lambda: defaultdict(float))
-        for e in raw_schedule: raw_hours_per_day_task[e['date']][e['task_id']] += e['hours']
+        raw_hours = defaultdict(lambda: defaultdict(float))
+        for e in raw_schedule: raw_hours[e['date']][e['task_id']] += e['hours']
         
-        for day in formatted_results:
-            d_str = day['date']
-            if len(day['slots']) != n_max: return False
+        for idx, day in enumerate(formatted_results):
+            d_str, slots = day['date'], day['slots']
+            if len(slots) != n_max: return False
             
-            # Controllo ore per task nel giorno specifico (Invariante: no day change)
-            fmt_hours_task = defaultdict(float)
-            for slot in day['slots']:
-                if slot:
-                    for t in slot: fmt_hours_task[t['task_id']] += t['hours']
+            fmt_hours = defaultdict(float)
+            for slot in filter(None, slots):
+                fmt_hours[slot['task_id']] += slot['hours']
             
-            raw_tasks = raw_hours_per_day_task[d_str]
-            if set(raw_tasks.keys()) != set(fmt_hours_task.keys()):
-                logger.error(f"Validation Error: Task set mismatch on {d_str}")
+            if (set(raw_hours[d_str].keys()) != set(fmt_hours.keys()) or 
+                any(abs(raw_hours[d_str][t] - fmt_hours[t]) > FLOAT_TOLERANCE for t in raw_hours[d_str]) or
+                any(slots[i] is not None for i in range(techs_available[idx], n_max))):
+                logger.error(f"POSTPROC_VALIDATE_ERR_INTEGRITY Integrity check failed on {d_str}")
                 return False
-                
-            for tid in raw_tasks:
-                if abs(raw_tasks[tid] - fmt_hours_task[tid]) > 1e-4:
-                    logger.error(f"Validation Error: Hours mismatch on {d_str} for task {tid}")
-                    return False
-
-            # Rispetto delle colonne non lavorabili
-            limit = techs_available[formatted_results.index(day)]
-            for i in range(limit, n_max):
-                if day['slots'][i] is not None:
-                    logger.error(f"Validation Error: Non-workable column {i} occupied on {d_str}")
-                    return False
         return True
     except Exception as e:
-        logger.error(f"Validation Exception: {e}")
+        logger.error(f"POSTPROC_VALIDATE_ERR_EXCEPTION Validation Exception: {e}")
         return False
 
-def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids, task_targets, techs_available):
-    """Mappatura di emergenza 1:1, garantendo sicurezza strutturale."""
+def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids, task_map, techs_available):
+    """Mappatura di tempo reale 1:1 flattata."""
     day_map = defaultdict(list)
     for e in schedule: day_map[e['date']].append(e)
     ore_fatte_per_task_tot = defaultdict(float)
@@ -240,14 +208,532 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
                 t_idx = int(str(e['technician_id']).replace("T", "")) - 1
                 if t_idx < 0 or t_idx >= n_max: t_idx = 0
             except: t_idx = 0
-            if slots[t_idx] is None: slots[t_idx] = []
             tid = e['task_id']
-            target = task_targets.get(tid, 0)
-            prog = ore_fatte_per_task_tot[tid] / target if target > 0 else 0.0
-            slots[t_idx].append({
-                "task_id": tid, "hours": round(e['hours'], 2), "tech": str(t_idx + 1),
-                "is_completed_solver": tid in completed_ids,
-                "is_completed_real": prog >= 0.99, "progress_real": round(prog, 4)
-            })
+            
+            # Calcolo progresso vettoriale
+            task = task_map.get(tid) if task_map else None
+            target_days = 0
+            if task:
+                if getattr(task, 'custom_vector', None):
+                    target_days = len(task.custom_vector)
+                else:
+                    cap = task.get_cap_tecnici(6.0)
+                    if cap > 0:
+                        target_days = int(math.ceil(task.W_j / (cap * 6.0)))
+            if target_days <= 0:
+                target_days = len(set(x['date'] for x in schedule if x['task_id'] == tid)) or 1
+                
+            worked_days = len(set(x['date'] for x in schedule if x['task_id'] == tid))
+            prog = round(worked_days / target_days, 4)
+            
+            is_completed_solver = tid in completed_ids
+            is_completed_real = prog >= 0.99
+            slots[t_idx] = {
+                "task_id": tid,
+                "hours": round(e['hours'], 2),
+                "tech": str(t_idx + 1),
+                "is_completed_solver": is_completed_solver,
+                "is_completed_real": is_completed_real,
+                "progress_real": round(prog, 4)
+            }
         results.append({"date": d_str, "slots": slots})
     return results
+
+def calculate_kpis_python(
+    tasks,
+    schedule: List[Dict[str, Any]],
+    n_max: int,
+    n_vans: int,
+    h_max: float,
+    capacity_modifiers: List[Any],
+    start_date_str: str,
+    horizon_days: int
+) -> Dict[str, Any]:
+    if not schedule or not tasks:
+        return {
+            "plannedHours": 0.0,
+            "theoreticalCapacity": 0.0,
+            "saturationIndex": 0.0,
+            "completionRate": 0.0,
+            "completedTasks": 0,
+            "totalProjects": len(tasks),
+            "vansAvailable": float(n_vans),
+            "vansTotal": n_vans,
+            "vansUtilization": 0.0,
+            "warningMezzi": n_max > (n_vans * 2.0),
+            "isCapacityZero": True,
+            "isTaskTotalZero": len(tasks) == 0,
+            "totalNeededDays": 0,
+            "totalPlannedDays": 0,
+        }
+
+    # Deduzione dinamica mese primario
+    dates = []
+    for e in schedule:
+        dates.append(datetime.datetime.strptime(e['date'], "%Y-%m-%d"))
+    oldest = min(dates)
+    primary_month = oldest.month
+    primary_year = oldest.year
+
+    # Filtro schedule mese primario
+    primary_schedule = [
+        e for e in schedule
+        if datetime.datetime.strptime(e['date'], "%Y-%m-%d").month == primary_month
+        and datetime.datetime.strptime(e['date'], "%Y-%m-%d").year == primary_year
+    ]
+
+    # Conteggio workedDays e planned slots per task
+    worked_days = 0
+    special_states = {'assente', 'ferie', 'meccanico', 'demo', '__idle__', ''}
+    primary_task_planned_slots = {}
+    for e in primary_schedule:
+        tid = e['task_id']
+        if tid.lower() not in special_states:
+            worked_days += 1
+            primary_task_planned_slots[tid] = primary_task_planned_slots.get(tid, 0) + 1
+
+    # Ultimo giorno del mese primario (gestisce correttamente dicembre)
+    next_month = primary_month % 12 + 1
+    next_year = primary_year + 1 if primary_month == 12 else primary_year
+    last_day = datetime.datetime(next_year, next_month, 1) - datetime.timedelta(days=1)
+    
+    # modifiers map: date_str -> CapacityModifier
+    mods_map = {m.date: m for m in capacity_modifiers}
+
+    # --- Calcolo saturazione: giornate-tecnico pianificate / giornate-tecnico disponibili ---
+    # Per ogni giorno del mese primario:
+    #   disponibili = n_max - tecnico_indisponibile - demo  (se giorno lavorativo o straordinario)
+    #              + straordinario.num_tecnici              (se weekend/festivo con straordinario)
+    #   se chiusura_aziendale → disponibili = 0
+    #
+    #   pianificate = numero di slot nello schedule assegnati a cantieri reali (non special)
+    
+    # Mappa schedule primario per data: date_str -> conteggio slot cantiere
+    slots_by_day: Dict[str, int] = {}
+    for e in primary_schedule:
+        tid = e['task_id']
+        if tid.lower() not in special_states:
+            d_str = e['date']
+            slots_by_day[d_str] = slots_by_day.get(d_str, 0) + 1
+
+    planned_tech_slots = 0   # numeratore
+    available_tech_slots = 0  # denominatore
+
+    for i in range(1, last_day.day + 1):
+        dt = datetime.datetime(primary_year, primary_month, i)
+        dt_str = dt.strftime("%Y-%m-%d")
+        mod = mods_map.get(dt_str)
+        is_weekend = dt.weekday() >= 5
+        is_closed = mod.chiusura_aziendale if mod else False
+
+        if is_closed:
+            continue
+
+        if is_weekend:
+            # Weekend: disponibili solo se c'è straordinario
+            if mod and mod.straordinario:
+                available_tech_slots += mod.straordinario.num_tecnici
+                planned_tech_slots += min(slots_by_day.get(dt_str, 0), mod.straordinario.num_tecnici)
+        else:
+            # Giorno lavorativo ordinario
+            assenti = (mod.tecnico_indisponibile if mod else 0)
+            in_demo = (mod.demo if mod else 0)
+            day_available = max(0, n_max - assenti - in_demo)
+            available_tech_slots += day_available
+            planned_tech_slots += min(slots_by_day.get(dt_str, 0), day_available)
+
+    # Saturazione = pianificate / disponibili (%)
+    saturation_index = (planned_tech_slots / available_tech_slots * 100.0) if available_tech_slots > 0 else 0.0
+    saturation_index = min(100.0, max(0.0, saturation_index))
+
+    possible_work_days = available_tech_slots  # retrocompatibilità per theoreticalCapacity
+    is_capacity_zero = available_tech_slots <= 0
+
+    # Completamento famiglie / progetti
+    def get_base_id(tid: str) -> str:
+        if tid.endswith('_A') or tid.endswith('_B'):
+            return tid[:-2]
+        return tid
+
+    families = {}
+    for t in tasks:
+        base_id = get_base_id(t.ID_Task)
+        families.setdefault(base_id, []).append(t)
+
+    completed_count = 0
+    total_needed = 0
+    total_planned = 0
+
+    for base_id, family in families.items():
+        family_completed = True
+        for task in family:
+            wj = task.W_j
+            needed = int(math.ceil(wj / h_max))
+            planned = primary_task_planned_slots.get(task.ID_Task, 0)
+
+            total_needed += needed
+            total_planned += min(planned, needed)
+
+            if planned < needed:
+                family_completed = False
+        
+        if family_completed and family:
+            completed_count += 1
+
+    completion_rate = (total_planned / total_needed) if total_needed > 0 else 0.0
+    completion_rate = min(1.0, max(0.0, completion_rate))
+
+    # Furgoni
+    total_vans_used = 0
+    working_days_count_for_vans = 0
+    if primary_schedule:
+        tasks_by_day = {}
+        for e in primary_schedule:
+            if e['task_id'].lower() not in special_states:
+                dt_str = e['date']
+                tasks_by_day.setdefault(dt_str, set()).add(e['task_id'])
+
+        for i in range(1, last_day.day + 1):
+            dt = datetime.datetime(primary_year, primary_month, i)
+            dt_str = dt.strftime("%Y-%m-%d")
+            tasks_on_day = tasks_by_day.get(dt_str, set())
+            mod = mods_map.get(dt_str)
+            is_weekend = dt.weekday() >= 5
+            is_closed = mod.chiusura_aziendale if mod else False
+            has_overtime = (mod.straordinario is not None) if mod else False
+
+            if tasks_on_day or (not is_weekend and not is_closed) or has_overtime:
+                total_vans_used += len(tasks_on_day)
+                working_days_count_for_vans += 1
+
+    # Calcolo dei task multi-blocco
+    yy = int(start_date_str[:2])
+    mm = int(start_date_str[2:])
+    base_date = datetime.datetime(2000 + yy, mm, 1)
+
+    workable_dates = []
+    for d in range(horizon_days):
+        dt = base_date + datetime.timedelta(days=d)
+        dt_str = dt.strftime("%Y-%m-%d")
+        mod = mods_map.get(dt_str)
+        if dt.weekday() >= 5:
+            continue
+        if mod and mod.chiusura_aziendale:
+            continue
+        workable_dates.append(dt_str)
+
+    workable_index_map = {date: idx for idx, date in enumerate(workable_dates)}
+
+    task_dates = {}
+    for e in schedule:
+        tid = e['task_id']
+        if tid.lower() not in special_states:
+            task_dates.setdefault(tid, set()).add(e['date'])
+
+    tasks_with_multi_block = 0
+    for tid, dates_set in task_dates.items():
+        indices = sorted([workable_index_map[d] for d in dates_set if d in workable_index_map])
+        blocks_count = 0
+        if indices:
+            blocks_count = 1
+            for idx in range(1, len(indices)):
+                if indices[idx] - indices[idx-1] > 1:
+                    blocks_count += 1
+        if blocks_count > 1:
+            tasks_with_multi_block += 1
+
+    avg_vans_used = (total_vans_used / working_days_count_for_vans) if working_days_count_for_vans > 0 else 0.0
+    avg_free_vans = min(float(n_vans), max(0.0, n_vans - avg_vans_used))
+    vans_utilization = (avg_vans_used / n_vans) if n_vans > 0 else 0.0
+    vans_utilization = min(1.0, max(0.0, vans_utilization))
+
+    return {
+        "plannedHours": sum(e['hours'] for e in primary_schedule if e['task_id'].lower() not in special_states),
+        "theoreticalCapacity": float(possible_work_days),
+        "saturationIndex": round(saturation_index, 2),
+        "completionRate": round(completion_rate, 4),
+        "completedTasks": completed_count,
+        "totalProjects": len(families),
+        "vansAvailable": round(avg_free_vans, 2),
+        "vansTotal": n_vans,
+        "vansUtilization": round(vans_utilization, 4),
+        "warningMezzi": n_max > (n_vans * 2),
+        "isCapacityZero": is_capacity_zero,
+        "isTaskTotalZero": len(tasks) == 0,
+        "totalNeededDays": total_needed,
+        "totalPlannedDays": total_planned,
+        "tasksWithMultiBlock": tasks_with_multi_block,
+    }
+
+def calculate_gantt_grid_python(
+    formatted_results: List[Dict[str, Any]],
+    n_max: int,
+    capacity_modifiers: List[Any],
+    start_date_str: str,
+    horizon_days: int
+) -> List[Dict[str, Any]]:
+    # 1. Calcola max_cols
+    max_cols = n_max
+    for day_data in formatted_results:
+        slots = day_data.get('slots', [])
+        if slots and len(slots) > max_cols:
+            max_cols = len(slots)
+
+    # 2. Crea la mappa delle assenze per giorno
+    absences_by_day = {}
+    mods_map = {m.date: m for m in capacity_modifiers}
+    
+    yy = int(start_date_str[:2])
+    mm = int(start_date_str[2:])
+    base_date = datetime.datetime(2000 + yy, mm, 1)
+
+    for d in range(horizon_days):
+        dt_str = (base_date + datetime.timedelta(days=d)).strftime("%Y-%m-%d")
+        mod = mods_map.get(dt_str)
+        day_absences = []
+        if mod:
+            if mod.chiusura_aziendale:
+                for i in range(max_cols):
+                    day_absences.append({
+                        "techId": "All",
+                        "type": "companyClose",
+                        "label": "Chiusura"
+                    })
+            else:
+                for i in range(mod.tecnico_indisponibile):
+                    day_absences.append({"techId": "All", "type": "absence", "label": "Assente"})
+                for i in range(mod.demo):
+                    day_absences.append({"techId": "All", "type": "demo", "label": "Demo"})
+        if day_absences:
+            absences_by_day[dt_str] = day_absences
+
+    # 3. Generazione giorni e celle
+    completed_task_ids = set()
+    days = []
+
+    for day_data in formatted_results:
+        dt_str = day_data['date']
+        slots = day_data.get('slots', []) or []
+        
+        cells = []
+        day_abs = absences_by_day.get(dt_str, [])
+        absence_idx = 0
+        
+        for i in range(max_cols):
+            slot_data = slots[i] if i < len(slots) else None
+            
+            if slot_data is not None and isinstance(slot_data, dict):
+                tid = slot_data.get('task_id')
+                hours = float(slot_data.get('hours') or 0.0)
+                tech_id = slot_data.get('tech')
+                prog = float(slot_data.get('progress_real') or 0.0)
+                is_completed_real = bool(slot_data.get('is_completed_real') or False)
+                
+                if tid and prog >= 0.99:
+                    base_id = tid[:-2] if (tid.endswith('_A') or tid.endswith('_B')) else tid
+                    completed_task_ids.add(base_id)
+                
+                if tid is None and hours > 0:
+                    cells.append({
+                        "colIndex": i,
+                        "type": "error",
+                        "errorMsg": "ID Task mancante",
+                        "hours": hours
+                    })
+                else:
+                    cells.append({
+                        "colIndex": i,
+                        "type": "nullSlot" if tid is None else "task",
+                        "taskId": tid,
+                        "hours": hours,
+                        "techId": tech_id,
+                        "showCompletionBorder": False,
+                        "isCompletedReal": is_completed_real,
+                        "progress": prog
+                    })
+            else:
+                if absence_idx < len(day_abs):
+                    abs_cell = day_abs[absence_idx]
+                    absence_idx += 1
+                    cells.append({
+                        "colIndex": i,
+                        "type": abs_cell['type'],
+                        "techId": abs_cell['techId'],
+                        "absenceLabel": abs_cell['label']
+                    })
+                else:
+                    cells.append({
+                        "colIndex": i,
+                        "type": "nullSlot"
+                    })
+        
+        cells.sort(key=lambda c: c['colIndex'])
+        days.append({"date": dt_str, "cells": cells})
+
+    # 4. showCompletionBorder (Backward Pass)
+    marked_base_ids = set()
+    for r in range(len(days) - 1, -1, -1):
+        for c in range(len(days[r]['cells'])):
+            cell = days[r]['cells'][c]
+            tid = cell.get('taskId')
+            if tid:
+                base_id = tid[:-2] if (tid.endswith('_A') or tid.endswith('_B')) else tid
+                if base_id in completed_task_ids and base_id not in marked_base_ids:
+                    cell['showCompletionBorder'] = True
+                    marked_base_ids.add(base_id)
+
+    def get_cell_at_row_col(days_list, row_idx, col_idx):
+        if row_idx < 0 or row_idx >= len(days_list):
+            return None
+        for cell in days_list[row_idx]['cells']:
+            if cell['colIndex'] == col_idx:
+                return cell
+        return None
+
+    def is_workable_day(day):
+        return not all(c['type'] in ('companyClose', 'holiday') for c in day['cells'])
+
+    # 5. Calcolo adiacenze e pause/riprese
+    for r in range(len(days)):
+        for c in range(len(days[r]['cells'])):
+            cell = days[r]['cells'][c]
+            tid = cell.get('taskId')
+            if not tid or cell['type'] != 'task':
+                continue
+            
+            has_top = False
+            if r > 0:
+                top_cell = get_cell_at_row_col(days, r - 1, cell['colIndex'])
+                if top_cell and top_cell.get('taskId') == tid and top_cell['type'] == 'task':
+                    has_top = True
+            
+            has_bottom = False
+            if r < len(days) - 1:
+                bottom_cell = get_cell_at_row_col(days, r + 1, cell['colIndex'])
+                if bottom_cell and bottom_cell.get('taskId') == tid and bottom_cell['type'] == 'task':
+                    has_bottom = True
+            
+            has_left = False
+            if c > 0:
+                left_cell = days[r]['cells'][c - 1]
+                if left_cell.get('taskId') == tid and left_cell['type'] == 'task':
+                    has_left = True
+            
+            has_right = False
+            if c < len(days[r]['cells']) - 1:
+                right_cell = days[r]['cells'][c + 1]
+                if right_cell.get('taskId') == tid and right_cell['type'] == 'task':
+                    has_right = True
+
+            pause_after = False
+            if not has_bottom:
+                nr = r + 1
+                while nr < len(days) and not is_workable_day(days[nr]):
+                    nr += 1
+                if nr < len(days):
+                    has_task_on_next = any(x.get('taskId') == tid and x['type'] == 'task' for x in days[nr]['cells'])
+                    if not has_task_on_next:
+                        appears_later = False
+                        for fr in range(nr + 1, len(days)):
+                            if any(x.get('taskId') == tid and x['type'] == 'task' for x in days[fr]['cells']):
+                                appears_later = True
+                                break
+                        if appears_later:
+                            pause_after = True
+
+            resume_before = False
+            if not has_top:
+                pr = r - 1
+                while pr >= 0 and not is_workable_day(days[pr]):
+                    pr -= 1
+                if pr >= 0:
+                    has_task_on_prev = any(x.get('taskId') == tid and x['type'] == 'task' for x in days[pr]['cells'])
+                    if not has_task_on_prev:
+                        appears_before = False
+                        for fr in range(pr - 1, -1, -1):
+                            if any(x.get('taskId') == tid and x['type'] == 'task' for x in days[fr]['cells']):
+                                appears_before = True
+                                break
+                        if appears_before:
+                            resume_before = True
+
+            cell['hasTop'] = has_top
+            cell['hasBottom'] = has_bottom
+            cell['hasLeft'] = has_left
+            cell['hasRight'] = has_right
+            cell['pauseAfter'] = pause_after
+            cell['resumeBefore'] = resume_before
+
+    return days
+
+class BackendConsistencyError(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+def perform_sanity_check(gantt_grid: List[Dict[str, Any]], kpis: Dict[str, Any]) -> None:
+    # Deduzione dinamica del mese primario dal gantt_grid
+    all_dates = [datetime.datetime.strptime(day['date'], "%Y-%m-%d") for day in gantt_grid]
+    if not all_dates:
+        return
+    oldest = min(all_dates)
+    primary_month = oldest.month
+    primary_year = oldest.year
+
+    # 1. Somma delle ore nei task coerente con plannedHours nei KPIs (solo per il mese primario)
+    total_gantt_hours = 0.0
+    for day in gantt_grid:
+        dt = datetime.datetime.strptime(day['date'], "%Y-%m-%d")
+        if dt.month == primary_month and dt.year == primary_year:
+            for cell in day.get('cells', []):
+                if cell.get('type') == 'task' and cell.get('hours') is not None:
+                    total_gantt_hours += float(cell['hours'])
+
+    planned_hours_kpi = float(kpis.get('plannedHours', 0.0))
+    if abs(total_gantt_hours - planned_hours_kpi) > 1e-2:
+        raise BackendConsistencyError(
+            f"Inconsistenza ore pianificate: Totale ore nel Gantt ({total_gantt_hours:.2f}h) "
+            f"non corrisponde al valore calcolato nei KPI ({planned_hours_kpi:.2f}h)."
+        )
+
+    # 2. Controllo coerenza blocchi
+    # Un blocco è una sequenza contigua di giorni workable in cui il task è presente.
+    # Calcoliamo i blocchi basandoci sulle date in cui il task compare nel Gantt.
+    task_dates_gantt = {}
+    for day in gantt_grid:
+        d_str = day['date']
+        for cell in day.get('cells', []):
+            if cell.get('type') == 'task':
+                tid = cell.get('taskId')
+                if tid:
+                    task_dates_gantt.setdefault(tid, set()).add(d_str)
+
+    # Costruisci l'asse dei giorni workable ordinati per verificare la contiguità temporale
+    all_dates_sorted = sorted(day['date'] for day in gantt_grid)
+    workable_dates_sorted = []
+    for d_str in all_dates_sorted:
+        dt = datetime.datetime.strptime(d_str, "%Y-%m-%d")
+        if dt.weekday() < 5:  # Escludi weekend
+            # Trova se il giorno era una chiusura aziendale
+            day_data = next(day for day in gantt_grid if day['date'] == d_str)
+            is_closed = any(c.get('type') == 'companyClose' for c in day_data.get('cells', []))
+            if not is_closed:
+                workable_dates_sorted.append(d_str)
+
+    workable_idx_map = {date: idx for idx, date in enumerate(workable_dates_sorted)}
+
+    for tid, dates_set in task_dates_gantt.items():
+        indices = sorted([workable_idx_map[d] for d in dates_set if d in workable_idx_map])
+        blocks = 0
+        if indices:
+            blocks = 1
+            for idx in range(1, len(indices)):
+                if indices[idx] - indices[idx-1] > 1:
+                    blocks += 1
+
+        days_present = len(dates_set)
+        if blocks > days_present:
+            raise BackendConsistencyError(
+                f"Inconsistenza blocchi per task '{tid}': Numero di blocchi ({blocks}) "
+                f"superiore ai giorni pianificati ({days_present})."
+            )

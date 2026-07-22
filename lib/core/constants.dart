@@ -19,7 +19,6 @@ class AppConstants {
 const double kGanttDateColWidth = 100.0;
 const double kGanttHeaderHeight = 40.0;
 const double kGanttWeekendHeightFactor = 0.8;
-const double kGanttDragOpacity = 0.4;
 const double kGanttSelectionBorderWidth = 2.5;
 const double kGanttCompletionBarHeight = 3.0;
 

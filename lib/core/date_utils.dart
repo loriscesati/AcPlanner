@@ -1,21 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:ac_planner/theme.dart';
 
-/// Calcola la nuova data sommando giorni lavorativi (esclude Domenica).
-DateTime addWorkingDays(DateTime start, int offset) {
-  DateTime result = start;
-  int step = offset > 0 ? 1 : -1;
-  int remaining = offset.abs();
 
-  while (remaining > 0) {
-    result = result.add(Duration(days: step));
-    // Escludi Domenica (weekday == 7)
-    if (result.weekday != 7) {
-      remaining--;
-    }
-  }
-  return result;
-}
 
 /// Restituisce un colore ad alto contrasto per il taskId basato sull'hash.
 Color taskColorFromId(String taskId, ColorScheme colorScheme) {
@@ -62,3 +48,12 @@ String? formatDueDate(dynamic rawValue) {
     return date.toIso8601String().split('T')[0];
   } catch (_) { return strValue; }
 }
+
+const List<String> kItalianMonths = [
+  "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
+  "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"
+];
+
+const List<String> kItalianMonthsShort = [
+  "Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"
+];

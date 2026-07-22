@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
-import '../core/app_logger.dart';
 import '../widgets/gantt/gantt_layout_engine.dart';
+import '../models/planner_models.dart';
 import 'solver_state.dart';
 import 'data_state.dart';
 import 'app_config_state.dart';
+
 
 class ProjectDetail {
   final String id;
@@ -14,6 +15,8 @@ class ProjectDetail {
   final bool isCompletedSolver;
   final double progressReal;
   final String? dueDate;
+  final int workingDaysNeeded;
+  final int workingDaysPlanned;
   
   double get progress => progressReal.clamp(0.0, 1.0);
   
@@ -28,36 +31,86 @@ class ProjectDetail {
     required this.isCompletedSolver,
     required this.progressReal,
     this.dueDate,
+    this.workingDaysNeeded = 0,
+    this.workingDaysPlanned = 0,
   });
 }
+enum GanttCalendarViewMode {
+  none,
+  saturation,
+  vans,
+}
+
 class LayoutState extends ChangeNotifier {
   GanttLayoutResult? _ganttLayoutResult;
   int _lastFingerprint = 0;
+  bool _showKpis = true;
+  GanttCalendarViewMode _calendarViewMode = GanttCalendarViewMode.none;
 
-  // KPI Fields
-  double _saturationPercentage = 0.0;
-  double _completionPercentage = 0.0;
-  int _completedProjectsCount = 0;
-  int _totalProjectsCount = 0;
-  bool _isCapacityZero = false;
-  bool _isTaskTotalZero = false;
+  GanttCalendarViewMode get calendarViewMode => _calendarViewMode;
+
+  void setCalendarViewMode(GanttCalendarViewMode mode) {
+    if (_calendarViewMode == mode) {
+      _calendarViewMode = GanttCalendarViewMode.none;
+    } else {
+      _calendarViewMode = mode;
+    }
+    notifyListeners();
+  }
+
+  // KPI Fields (cached projects list)
   List<ProjectDetail> _projects = [];
 
   // Getters
   GanttLayoutResult? get ganttLayout => _ganttLayoutResult;
+  bool get showKpis => _showKpis;
+
+  void toggleKpis() {
+    _showKpis = !_showKpis;
+    notifyListeners();
+  }
   
-  double get saturationPercentage => _saturationPercentage;
-  double get completionPercentage => _completionPercentage;
-  int get completedProjectsCount => _completedProjectsCount;
-  int get totalProjectsCount => _totalProjectsCount;
+  double get saturationPercentage => (_solver?.kpiResult.saturationIndex ?? 0.0) / 100.0;
+  double get completionPercentage => _solver?.kpiResult.completionRate ?? 0.0;
+  int get completedProjectsCount => _solver?.kpiResult.completedTasks ?? 0;
+  int get totalProjectsCount => _solver?.kpiResult.totalProjects ?? 0;
+  int get totalNeededDays => _solver?.kpiResult.totalNeededDays ?? 0;
+  int get totalPlannedDays => _solver?.kpiResult.totalPlannedDays ?? 0;
   List<ProjectDetail> get projects => _projects;
 
-  String get saturationText => _isCapacityZero ? "—" : "${(_saturationPercentage * 100).toStringAsFixed(1)}%";
-  String get completionText => _isTaskTotalZero ? "—" : "${(_completionPercentage * 100).toStringAsFixed(1)}%";
-  String get projectsText => "$_completedProjectsCount / $_totalProjectsCount";
+  String get saturationText => (_solver?.kpiResult.isCapacityZero ?? true) ? "—" : "${((_solver?.kpiResult.saturationIndex ?? 0.0)).toStringAsFixed(1)}%";
+  String get completionText => (_solver?.kpiResult.isTaskTotalZero ?? true) ? "—" : "${((_solver?.kpiResult.completionRate ?? 0.0) * 100).toStringAsFixed(1)}%";
+  String get projectsText => "${_solver?.kpiResult.completedTasks ?? 0} / ${_solver?.kpiResult.totalProjects ?? 0}";
 
-  void update(SolverState solver, DataState data, AppConfigState config) {
-    final formattedResults = solver.formattedResults;
+  SolverState? _solver;
+  DataState? _data;
+  AppConfigState? _config;
+
+  void setDependencies(SolverState solver, DataState data, AppConfigState config) {
+    _solver = solver;
+    _data = data;
+    _config = config;
+  }
+
+  void handleConfigUpdated(AppConfigState config) {
+    _config = config;
+    _refreshLayout();
+  }
+
+  void handleDataUpdated(DataState data) {
+    _data = data;
+    _refreshLayout();
+  }
+
+  void handleSolverUpdated(SolverState solver) {
+    _solver = solver;
+    _refreshLayout();
+  }
+
+  void _refreshLayout() {
+    if (_solver == null || _data == null || _config == null) return;
+    
+    final formattedResults = _solver!.formattedResults;
     if (formattedResults == null || formattedResults.isEmpty) {
       if (_ganttLayoutResult != null) {
         _ganttLayoutResult = null;
@@ -67,219 +120,102 @@ class LayoutState extends ChangeNotifier {
       return;
     }
 
+    int scheduleHash = 0;
+    if (_solver!.schedule != null) {
+      for (var entry in _solver!.schedule!) {
+        scheduleHash ^= entry.date.hashCode ^ entry.taskId.hashCode ^ entry.hours.hashCode;
+      }
+    }
+
     final fingerprint = formattedResults.length ^ 
-                        formattedResults.first.hashCode ^ 
-                        data.modifiers.length ^ 
-                        config.nMax;
+                        scheduleHash ^ 
+                        _data!.modifiers.length ^ 
+                        _config!.nMax;
                         
     if (fingerprint == _lastFingerprint && _ganttLayoutResult != null) return;
     _lastFingerprint = fingerprint;
 
-    _computeNewLayout(formattedResults, data, config.nMax);
-    _calculateKpis(formattedResults, data, config);
-    AppLogger.info('KPI', '[LAYOUT_STATE_UPDATE] kpiUpdated=true ganttUpdated=true fingerprint=$_lastFingerprint');
+    if (_solver!.backendGanttGrid != null) {
+      _ganttLayoutResult = GanttLayoutEngine.parseGrid(_solver!.backendGanttGrid!);
+    } else {
+      final inputModel = _prepareInputModel(formattedResults, _data!, _config!.nMax);
+      _ganttLayoutResult = GanttLayoutEngine().compute(inputModel);
+    }
+    
+    _calculateKpis(formattedResults, _data!, _config!);
     notifyListeners();
   }
 
+
+
   void _calculateKpis(List<Map<String, dynamic>> formattedResults, DataState data, AppConfigState config) {
-    // 1. Ore pianificate (da formattedResults)
-    double orePianificate = 0;
-    final Map<String, bool> taskACompletedReal = {};
-    final Map<String, bool> taskACompletedSolver = {};
-    final Map<String, double> progressRealByBaseId = {};
-    final Map<String, double> plannedById = {};
-    final Set<String> baseIdsInResults = {};
-    // Per audit: tracciamento task individuali e split
-    final Map<String, List<String>> childTasksByBaseId = {};
-
-    for (var dayData in formattedResults) {
-      final slots = dayData['slots'] as List;
-      for (var lane in slots) {
-        if (lane == null || lane is! List) continue;
-        
-        // Iteriamo su tutti i task nella corsia (Multi-task support)
-        for (var taskObj in lane) {
-          final tid = taskObj['task_id'] as String?;
-          if (tid == null) continue;
-          
-          final hours = (taskObj['hours'] as num?)?.toDouble() ?? 0.0;
-          final isCompReal = taskObj['is_completed_real'] as bool? ?? false;
-          final isCompSolver = taskObj['is_completed_solver'] as bool? ?? false;
-          final progReal = (taskObj['progress_real'] as num?)?.toDouble() ?? 0.0;
-          
-          orePianificate += hours;
-
-          final baseId = tid.replaceAll(RegExp(r'_[AB]$'), '');
-          baseIdsInResults.add(baseId);
-          plannedById[baseId] = (plannedById[baseId] ?? 0) + hours;
-          // FIX: usa max() per aggregare progressRealByBaseId su split task (spec: "media/max su ID base")
-          progressRealByBaseId[baseId] = (progressRealByBaseId[baseId] ?? 0.0) > progReal
-              ? progressRealByBaseId[baseId]!
-              : progReal;
-          
-          // Traccia child tasks per audit
-          childTasksByBaseId.putIfAbsent(baseId, () => []);
-          if (!childTasksByBaseId[baseId]!.contains(tid)) {
-            childTasksByBaseId[baseId]!.add(tid);
-          }
-
-          if (tid.endsWith("_A") || !tid.contains("_")) {
-             if (isCompReal) taskACompletedReal[baseId] = true;
-             if (isCompSolver) taskACompletedSolver[baseId] = true;
-          }
-          
-          // [KPI_EOM_CHECK] per ogni entry
-          if (isCompSolver != isCompReal) {
-            AppLogger.trace('KPI', '[KPI_EOM_CHECK] taskId=$tid isCompletedSolver=$isCompSolver isCompletedReal=$isCompReal monthEndOverrideDetected=${isCompSolver && !isCompReal}');
-          }
+    if (_solver == null) return;
+    _projects = [];
+    final Map<String, List<TaskModel>> families = {};
+    for (var task in data.tasks) {
+      final baseId = task.id;
+      final len = baseId.length;
+      String actualBaseId = baseId;
+      if (len > 2 && baseId.codeUnitAt(len - 2) == 95) {
+        final lastChar = baseId.codeUnitAt(len - 1);
+        if (lastChar == 65 || lastChar == 66) {
+          actualBaseId = baseId.substring(0, len - 2);
         }
+      }
+      families.putIfAbsent(actualBaseId, () => []).add(task);
+    }
+
+    final sortedBaseIds = families.keys.toList()..sort();
+    
+    final Map<String, Set<String>> plannedDaysMap = {};
+    final Map<String, double> plannedHoursMap = {};
+    
+    if (_solver!.schedule != null) {
+      for (var entry in _solver!.schedule!) {
+        plannedDaysMap.putIfAbsent(entry.taskId, () => {}).add(entry.date.toIso8601String().split('T')[0]);
+        plannedHoursMap[entry.taskId] = (plannedHoursMap[entry.taskId] ?? 0.0) + entry.hours;
       }
     }
 
-    // 2. Capacità Teorica
-    double capacitaTeorica = _calculateTheoreticalCapacity(data, config);
-    _isCapacityZero = capacitaTeorica <= 0;
-    _saturationPercentage = _isCapacityZero ? 0.0 : (orePianificate / capacitaTeorica).clamp(0.0, 1.0);
-
-    // 3. Ore Richieste (da DataState, raggruppando per baseId)
-    final Map<String, double> requiredByBaseId = {};
-    final Map<String, String?> dueDateByBaseId = {};
-    
-    for (var task in data.tasks) {
-      final baseId = task.id.replaceAll(RegExp(r'_[AB]$'), '');
-      requiredByBaseId[baseId] = (requiredByBaseId[baseId] ?? 0) + task.hours;
-      dueDateByBaseId[baseId] ??= task.dueDate;
-    }
-
-    double oreRichieste = requiredByBaseId.values.fold(0, (sum, h) => sum + h);
-    _isTaskTotalZero = oreRichieste <= 0;
-    _completionPercentage = _isTaskTotalZero ? 0.0 : (orePianificate / oreRichieste).clamp(0.0, 1.0);
-
-    // 4. Cantieri (basato su formattedResults come da richiesta)
-    _totalProjectsCount = baseIdsInResults.length;
-    _completedProjectsCount = baseIdsInResults.where((id) => taskACompletedReal[id] == true).length;
-    
-    // 5. Lista dettagliata progetti per il panel
-    final List<ProjectDetail> projectList = [];
-    final List<String> sortedBaseIds = baseIdsInResults.toList()..sort();
-    
     for (var id in sortedBaseIds) {
-      final planned = plannedById[id] ?? 0;
-      final total = requiredByBaseId[id] ?? planned; // Fallback se non in DataState
-      final progReal = progressRealByBaseId[id] ?? 0.0;
-      final isCompReal = taskACompletedReal[id] == true;
-      final isCompSolver = taskACompletedSolver[id] == true;
-      final children = childTasksByBaseId[id] ?? [];
+      final familyTasks = families[id]!;
+      double totalHours = familyTasks.fold(0.0, (sum, t) => sum + t.hours);
+      bool isCompSolver = familyTasks.every((t) => t.isCompletedSolver);
+      bool isCompReal = familyTasks.every((t) => t.isCompletedReal);
       
-      projectList.add(ProjectDetail(
+      double sumProg = familyTasks.fold(0.0, (sum, t) => sum + t.progressReal);
+      double progReal = familyTasks.isNotEmpty ? (sumProg / familyTasks.length).clamp(0.0, 1.0) : 0.0;
+
+      int neededDays = 0;
+      int plannedDays = 0;
+      double plannedHours = 0.0;
+      String? dueDate;
+
+      for (var t in familyTasks) {
+        neededDays += t.workingDaysNeeded;
+        plannedDays += plannedDaysMap[t.id]?.length ?? 0;
+        plannedHours += plannedHoursMap[t.id] ?? 0.0;
+        dueDate ??= t.dueDate;
+      }
+
+      _projects.add(ProjectDetail(
         id: id,
-        plannedHours: planned,
-        totalHours: total,
-        isStarted: planned > 0,
+        plannedHours: plannedHours,
+        totalHours: totalHours,
+        isStarted: plannedDays > 0,
         isCompletedReal: isCompReal,
         isCompletedSolver: isCompSolver,
         progressReal: progReal,
-        dueDate: dueDateByBaseId[id],
+        dueDate: dueDate,
+        workingDaysNeeded: neededDays,
+        workingDaysPlanned: plannedDays,
       ));
-
-      // [KPI_TASK_RAW] log per ogni progetto
-      AppLogger.trace('KPI', '[KPI_TASK_RAW] taskId=$id baseId=$id Wj=${total.toStringAsFixed(2)} plannedOrDoneHours=${planned.toStringAsFixed(2)} progressReal=${progReal.toStringAsFixed(4)} isCompletedReal=$isCompReal');
-      
-      // [KPI_TASK_SPLIT] log per split tasks
-      if (children.length > 1) {
-        AppLogger.trace('KPI', '[KPI_TASK_SPLIT] baseId=$id childTasks=$children aggregatedHours=${planned.toStringAsFixed(2)} aggregatedTarget=${total.toStringAsFixed(2)} aggregatedProgress=${progReal.toStringAsFixed(4)} aggregatedCompleted=$isCompReal');
-      }
-
-      // [KPI_ASSERT] progress range
-      final progressPct = progReal * 100;
-      if (progressPct < 0 || progressPct > 100) {
-        AppLogger.warn('KPI', '[KPI_ASSERT] baseId=$id issue=progress_out_of_range value=$progressPct');
-      }
-      
-      // [KPI_ASSERT] completion consistency
-      if (isCompReal && progReal < 0.99) {
-        AppLogger.warn('KPI', '[KPI_ASSERT] baseId=$id issue=completed_but_low_progress progressReal=$progReal');
-      }
     }
-    _projects = projectList;
-    
-    // [KPI_ASSERT] completedProjects <= totalProjects
-    assert(_completedProjectsCount <= _totalProjectsCount, 
-      'completedProjects ($_completedProjectsCount) > totalProjects ($_totalProjectsCount)');
-
-    // [KPI_ASSERT] plannedHours vs totalCapacity
-    if (orePianificate > capacitaTeorica && capacitaTeorica > 0) {
-      AppLogger.warn('KPI', '[KPI_ASSERT] WARNING plannedHours=${orePianificate.toStringAsFixed(2)} > totalCapacity=${capacitaTeorica.toStringAsFixed(2)}');
-    }
-
-    // [KPI_HEADER] summary
-    AppLogger.info('KPI', 'totalCapacity=${capacitaTeorica.toStringAsFixed(2)} plannedHours=${orePianificate.toStringAsFixed(2)} saturationPct=${(_saturationPercentage * 100).toStringAsFixed(1)} completedProjects=$_completedProjectsCount totalProjects=$_totalProjectsCount progressMetric=${(_completionPercentage * 100).toStringAsFixed(1)}');
   }
 
-  double _calculateTheoreticalCapacity(DataState data, AppConfigState config) {
-    final firstDay = DateTime(config.referenceMonth.year, config.referenceMonth.month, 1);
-    final lastDay = DateTime(config.referenceMonth.year, config.referenceMonth.month + 1, 0);
-    double total = 0;
-
-    for (int i = 0; i < lastDay.day; i++) {
-      final date = DateTime(firstDay.year, firstDay.month, 1 + i);
-      final mod = data.modifiers[date];
-
-      if (mod?.straordinario != null) {
-        total += mod!.straordinario!.numTecnici * 
-                (mod.straordinario!.mezzaGiornata ? config.hMax / 2 : config.hMax);
-        continue;
-      }
-      if (date.weekday == DateTime.sunday) continue;
-      if (mod != null && mod.chiusuraAziendale) continue;
-      if (date.weekday == DateTime.saturday) continue;
-
-      int effectiveNMax = (config.nMax 
-        - (mod?.tecnicoIndisponibile ?? 0) 
-        - (mod?.demo ?? 0) 
-        - (mod?.meccanico ?? 0)
-      ).clamp(0, config.nMax);
-      
-      total += effectiveNMax * config.hMax;
-    }
-    return total;
-  }
-
-  void _computeNewLayout(List<Map<String, dynamic>> formattedResults, DataState data, int nMax) {
-    final Map<DateTime, List<AbsenceCell>> absencesByDay = {};
-    
-    data.modifiers.forEach((date, mod) {
-      final normalizedDate = DateTime(date.year, date.month, date.day);
-      final List<AbsenceCell> dayAbsences = [];
-      
-      if (mod.chiusuraAziendale) {
-        // Se chiuso, riempiamo tutto con Chiusura
-        for (int i = 0; i < nMax; i++) {
-          dayAbsences.add(AbsenceCell(
-            techId: "All",
-            type: GanttCellType.companyClose,
-            label: "Chiusura",
-          ));
-        }
-      } else {
-        // Aggiungi le varie tipologie (globali per il giorno)
-        for (int i = 0; i < mod.tecnicoIndisponibile; i++) {
-          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.absence, label: "Assente"));
-        }
-        for (int i = 0; i < mod.demo; i++) {
-          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.demo, label: "Demo"));
-        }
-        for (int i = 0; i < mod.meccanico; i++) {
-          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.holiday, label: "Meccanico"));
-        }
-      }
-      
-      if (dayAbsences.isNotEmpty) {
-        absencesByDay[normalizedDate] = dayAbsences;
-      }
-    });
-
-    _ganttLayoutResult = GanttLayoutEngine().compute(
+  GanttInputModel _prepareInputModel(List<Map<String, dynamic>> formattedResults, DataState data, int nMax) {
+    final absencesByDay = GanttLayoutEngine.buildAbsencesMap(data.modifiers, nMax);
+    return GanttInputModel(
       formattedResults: formattedResults,
       nMax: nMax,
       absencesByDay: absencesByDay,

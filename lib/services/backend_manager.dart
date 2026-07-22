@@ -11,10 +11,13 @@ class BackendManager {
   Process? _process;
   Completer<int>? _portCompleter;
 
+  final List<String> _stderrBuffer = [];
+
   Future<int?> startBackend() async {
     if (_process != null) return _portCompleter?.future;
 
     _portCompleter = Completer<int>();
+    _stderrBuffer.clear();
     
     try {
       String execPath;
@@ -30,7 +33,9 @@ class BackendManager {
         
         // 1. Dallo script corrente (spesso lib/main.dart in debug)
         try {
-          searchStarts.add(File(Platform.script.toFilePath()).parent);
+          if (Platform.script.isScheme('file')) {
+            searchStarts.add(File(Platform.script.toFilePath()).parent);
+          }
         } catch (_) {}
         
         // 2. Dalla Current Working Directory
@@ -69,8 +74,8 @@ class BackendManager {
         
         execPath = AppConstants.pythonCommand;
         args = ['main.py'];
-        workingDir = backendDir!.path;
-        AppLogger.info('BACKEND', 'Path trovato: ${backendDir!.path}');
+        workingDir = backendDir.path;
+        AppLogger.info('BACKEND', 'Path trovato: ${backendDir.path}');
         AppLogger.info('BACKEND', 'Comando: $execPath ${args.join(' ')}');
       } else {
         // MODALITÀ RELEASE: Estraiamo l'eseguibile dagli asset e lo lanciamo
@@ -96,17 +101,37 @@ class BackendManager {
         AppLogger.info('BACKEND', 'Path: $execPath');
       }
 
-      _process = await Process.start(
-        execPath,
-        args,
-        workingDirectory: workingDir,
-        runInShell: true,
-      );
+      try {
+        _process = await Process.start(
+          execPath,
+          args,
+          workingDirectory: workingDir,
+          runInShell: true,
+        );
+      } on ProcessException catch (pe) {
+        AppLogger.error('BACKEND', 'ProcessException all\'avvio del backend: $pe');
+        String errorCode = 'ERR_102';
+        String errorMsg = 'Impossibile avviare il backend di calcolo. L\'esecuzione potrebbe essere bloccata dall\'antivirus, Windows Defender o Smart App Control.';
+        
+        if (pe.message.contains('cannot find the file') || pe.message.contains('impossibile trovare il file')) {
+          errorCode = 'ERR_103';
+          errorMsg = 'Eseguibile del backend non trovato o danneggiato.';
+        } else if (pe.message.contains('Access is denied') || pe.message.contains('negato') || pe.message.contains('Control policy')) {
+          errorCode = 'ERR_102';
+          errorMsg = 'Avvio del backend bloccato dai controlli di sicurezza di Windows (Smart App Control, Windows Defender o Antivirus).';
+        }
+        
+        throw BackendException(
+          code: errorCode,
+          message: errorMsg,
+          details: 'Comando: ${pe.executable} ${pe.arguments.join(' ')}\nErrore OS: ${pe.message} (Codice: ${pe.errorCode})',
+        );
+      }
 
       // Usiamo LineSplitter per leggere l'output riga per riga in modo robusto
       _process!.stdout.transform(utf8.decoder).transform(LineSplitter()).listen((line) {
-        if (line.isNotEmpty) AppLogger.trace('BACKEND', 'Backend Log: $line');
-        
+        if (line.isNotEmpty) AppLogger.backendLine(line);
+
         // Handshake della porta
         if (line.contains("ACPLANNER_PORT:")) {
           final portStr = line.split("ACPLANNER_PORT:").last.trim();
@@ -118,23 +143,46 @@ class BackendManager {
       });
 
       _process!.stderr.transform(utf8.decoder).transform(LineSplitter()).listen((line) {
-        if (line.isNotEmpty) AppLogger.warn('BACKEND', 'Backend Error: $line');
+        if (line.isNotEmpty) {
+          AppLogger.warn('BACKEND', 'Backend Error: $line');
+          _stderrBuffer.add(line);
+        }
       });
 
       _process!.exitCode.then((code) {
         AppLogger.info('BACKEND', 'Backend terminato con codice: $code');
         _process = null;
         if (!(_portCompleter?.isCompleted ?? true)) {
-          _portCompleter!.completeError("Backend terminato con codice $code");
+          final stderrTrace = _stderrBuffer.join('\n');
+          String errorCode = 'ERR_105';
+          String errorMsg = 'Il backend si è arrestato improvvisamente.';
+          
+          if (stderrTrace.contains('ImportError: DLL load failed') || stderrTrace.contains('cp_model_helper')) {
+            errorCode = 'ERR_101';
+            errorMsg = 'Componente di sistema mancante: Microsoft Visual C++ Redistributable (x64) non installato sul PC.';
+          } else if (code == 1 && stderrTrace.isEmpty) {
+            errorCode = 'ERR_102';
+            errorMsg = 'Il processo del backend è stato arrestato in modo anomalo (possibile blocco silenzioso dell\'antivirus o Smart App Control).';
+          }
+          
+          _portCompleter!.completeError(BackendException(
+            code: errorCode,
+            message: errorMsg,
+            details: stderrTrace.isNotEmpty ? stderrTrace : 'Nessun dettaglio diagnostico nello stderr. Codice di uscita: $code',
+          ));
         }
       });
 
-      // Timeout per il handshake (se dopo 10s non abbiamo la porta, falliamo)
+      // Timeout per il handshake (se dopo 30s non abbiamo la porta, falliamo)
       return _portCompleter!.future.timeout(
         const Duration(seconds: 30),
         onTimeout: () {
           if (!(_portCompleter?.isCompleted ?? true)) {
-            _portCompleter!.completeError("Timeout durante il handshake della porta del backend");
+            _portCompleter!.completeError(BackendException(
+              code: 'ERR_104',
+              message: 'Timeout durante l\'avvio e il collegamento con il backend di ottimizzazione.',
+              details: 'Il processo è rimasto attivo ma non ha inviato l\'handshake della porta sulla console entro 30 secondi. Verificare i criteri del firewall locale.',
+            ));
           }
           throw Exception("Backend startup timeout");
         },
@@ -200,3 +248,24 @@ class BackendManager {
     }
   }
 }
+
+class BackendException implements Exception {
+  final String code;
+  final String message;
+  final String? details;
+
+  BackendException({
+    required this.code,
+    required this.message,
+    this.details,
+  });
+
+  @override
+  String toString() {
+    if (details != null && details!.isNotEmpty) {
+      return '[$code] $message\n\nDettagli:\n$details';
+    }
+    return '[$code] $message';
+  }
+}
+

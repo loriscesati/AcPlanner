@@ -142,6 +142,37 @@ class MockApiService extends _i1.Mock implements _i3.ApiService {
             returnValue: false,
           )
           as bool);
+
+  @override
+  _i5.Future<_i2.Result<Map<String, dynamic>>> recomputePlanning({
+    required List<Map<String, dynamic>>? tasks,
+    required Map<String, dynamic>? globalSettings,
+    required List<Map<String, dynamic>>? capacityModifiers,
+    required String? startDate,
+    required List<Map<String, dynamic>>? schedule,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#recomputePlanning, [], {
+              #tasks: tasks,
+              #globalSettings: globalSettings,
+              #capacityModifiers: capacityModifiers,
+              #startDate: startDate,
+              #schedule: schedule,
+            }),
+            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
+              _FakeResult_1<Map<String, dynamic>>(
+                this,
+                Invocation.method(#recomputePlanning, [], {
+                  #tasks: tasks,
+                  #globalSettings: globalSettings,
+                  #capacityModifiers: capacityModifiers,
+                  #startDate: startDate,
+                  #schedule: schedule,
+                }),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
 }
 
 /// A class which mocks [BackendManager].
@@ -212,15 +243,6 @@ class MockSettingsService extends _i1.Mock implements _i7.SettingsService {
           as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setTravelTimeBetweenTasks(double? value) =>
-      (super.noSuchMethod(
-            Invocation.method(#setTravelTimeBetweenTasks, [value]),
-            returnValue: _i5.Future<void>.value(),
-            returnValueForMissingStub: _i5.Future<void>.value(),
-          )
-          as _i5.Future<void>);
-
-  @override
   _i5.Future<void> setRelativeGapLimit(double? value) =>
       (super.noSuchMethod(
             Invocation.method(#setRelativeGapLimit, [value]),
@@ -239,18 +261,18 @@ class MockSettingsService extends _i1.Mock implements _i7.SettingsService {
           as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setAllowMultipleTasks(bool? value) =>
+  _i5.Future<void> setWeightsConfig(String? json) =>
       (super.noSuchMethod(
-            Invocation.method(#setAllowMultipleTasks, [value]),
+            Invocation.method(#setWeightsConfig, [json]),
             returnValue: _i5.Future<void>.value(),
             returnValueForMissingStub: _i5.Future<void>.value(),
           )
           as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setWeightsConfig(String? json) =>
+  _i5.Future<void> setOvertimeLimit(double? value) =>
       (super.noSuchMethod(
-            Invocation.method(#setWeightsConfig, [json]),
+            Invocation.method(#setOvertimeLimit, [value]),
             returnValue: _i5.Future<void>.value(),
             returnValueForMissingStub: _i5.Future<void>.value(),
           )

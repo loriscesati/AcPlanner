@@ -1,0 +1,325 @@
+// ignore_for_file: deprecated_member_use
+
+import 'package:flutter/material.dart';
+import 'gantt_layout_engine.dart';
+import 'gantt_chart.dart';
+import '../../core/date_utils.dart';
+import 'dart:ui' as ui;
+
+class GanttTasksPainter extends CustomPainter {
+  final GanttLayoutResult layout;
+  final double colWidth;
+  final double rowHeight;
+  final String? selectedTaskId;
+  final Set<GanttCellSelected> selectedCells;
+  final ColorScheme colorScheme;
+
+  // Pre-allocated reusable Paint objects
+  final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+  final Paint _strokePaint = Paint()..style = PaintingStyle.stroke;
+  final Paint _borderPaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  // TextPainter
+  final TextPainter _textPainter = TextPainter(
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    ellipsis: '...',
+  );
+
+  GanttTasksPainter({
+    required this.layout,
+    required this.colWidth,
+    required this.rowHeight,
+    required this.selectedTaskId,
+    required this.selectedCells,
+    required this.colorScheme,
+    this.swapSourceTaskId,
+    this.swapCompatibleIds,
+  });
+
+  /// ID del task selezionato come source dello swap (null = swap mode disattiva).
+  final String? swapSourceTaskId;
+
+  /// Set di task ID compatibili con la source (stesso custom_vector).
+  final Set<String>? swapCompatibleIds;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bool isSwapMode = swapSourceTaskId != null;
+    final bool isAnyTaskSelected = selectedTaskId != null;
+
+    for (int r = 0; r < layout.days.length; r++) {
+      final day = layout.days[r];
+      for (final cell in day.cells) {
+        if (cell.taskId == null || cell.type != GanttCellType.task) continue;
+        final String tid = cell.taskId!;
+
+        final bool isThisTaskSelected =
+            isAnyTaskSelected && tid == selectedTaskId;
+        final bool isCellSelected = selectedCells.any(
+          (s) =>
+              s.taskId == tid &&
+              s.date == day.date &&
+              s.colIndex == cell.colIndex,
+        );
+
+        final Color taskColor = taskColorFromId(tid, colorScheme);
+
+        // --- 1. LOGICA COLORE BASE ---
+        final Color drawColor;
+        if (isSwapMode) {
+          // Swap mode: source vivida, compatibili vividi, incompatibili opachi
+          final bool isSource = tid == swapSourceTaskId;
+          final bool isCompatible = swapCompatibleIds?.contains(tid) ?? false;
+          if (isSource || isCompatible) {
+            drawColor = taskColor;
+          } else {
+            drawColor = taskColor.withValues(alpha: 0.15);
+          }
+        } else {
+          // Modalità normale: se nessuna selezione o task selezionato: VIVIDO. Altrimenti: DESATURATO.
+          drawColor = (!isAnyTaskSelected || isThisTaskSelected)
+              ? taskColor
+              : taskColor.withValues(alpha: 0.2);
+        }
+
+        // Geometria
+        final double leftX = cell.colIndex * colWidth;
+        final double topY = r * rowHeight;
+        final Rect baseRect = Rect.fromLTWH(leftX, topY, colWidth, rowHeight);
+
+        final double leftGap = cell.hasLeft ? 0.0 : 2.0;
+        final double rightGap = cell.hasRight ? 0.0 : 2.0;
+        final double topGap = cell.hasTop ? 0.0 : 2.0;
+        final double bottomGap = cell.hasBottom ? 0.0 : 2.0;
+
+        final Rect rect = Rect.fromLTRB(
+          baseRect.left + leftGap,
+          baseRect.top + topGap,
+          baseRect.right - rightGap,
+          baseRect.bottom - bottomGap,
+        );
+
+        final double tl = (!cell.hasTop && !cell.hasLeft) ? 8.0 : 0.0;
+        final double tr = (!cell.hasTop && !cell.hasRight) ? 8.0 : 0.0;
+        final double bl = (!cell.hasBottom && !cell.hasLeft) ? 8.0 : 0.0;
+        final double br = (!cell.hasBottom && !cell.hasRight) ? 8.0 : 0.0;
+
+        final RRect rrect = RRect.fromRectAndCorners(
+          rect,
+          topLeft: Radius.circular(tl),
+          topRight: Radius.circular(tr),
+          bottomLeft: Radius.circular(bl),
+          bottomRight: Radius.circular(br),
+        );
+
+        // --- 2. DISEGNO CORPO (Senza Shader) ---
+        _fillPaint.shader = null;
+        _fillPaint.color = drawColor;
+        canvas.drawRRect(rrect, _fillPaint);
+
+        // --- 3. DISEGNO FADING OVERLAY ---
+        // Applicato come un velo bianco trasparente sopra il colore base
+        if (cell.resumeBefore || cell.pauseAfter) {
+          final Paint fadePaint = Paint()..style = PaintingStyle.fill;
+          final double fadeHeight = 6.0;
+
+          if (cell.resumeBefore) {
+            fadePaint.shader = ui.Gradient.linear(
+              Offset(rect.left, rect.top),
+              Offset(rect.left, rect.top + fadeHeight),
+              [
+                Colors.white.withValues(alpha: 0.0),
+                Colors.white.withValues(alpha: 0.3),
+              ],
+              [0.0, 1.0],
+            );
+            canvas.drawRect(
+              Rect.fromLTWH(rect.left, rect.top, rect.width, fadeHeight),
+              fadePaint,
+            );
+          }
+
+          if (cell.pauseAfter) {
+            fadePaint.shader = ui.Gradient.linear(
+              Offset(rect.left, rect.bottom - fadeHeight),
+              Offset(rect.left, rect.bottom),
+              [
+                Colors.white.withValues(alpha: 0.3),
+                Colors.white.withValues(alpha: 0.0),
+              ],
+              [0.0, 1.0],
+            );
+            canvas.drawRect(
+              Rect.fromLTWH(
+                rect.left,
+                rect.bottom - fadeHeight,
+                rect.width,
+                fadeHeight,
+              ),
+              fadePaint,
+            );
+          }
+        }
+
+        // --- 4. DISEGNO BORDI ---
+        if (isSwapMode) {
+          final bool isSource = tid == swapSourceTaskId;
+          final bool isCompatible = swapCompatibleIds?.contains(tid) ?? false;
+          if (isSource) {
+            // Outline arancio brillante per la source
+            _strokePaint.color = const Color(0xFFFF8C00);
+            _strokePaint.strokeWidth = 2.5;
+            canvas.drawRRect(rrect, _strokePaint);
+          } else if (isCompatible) {
+            // Outline verde per i target compatibili
+            _strokePaint.color = const Color(0xFF43A047);
+            _strokePaint.strokeWidth = 2.0;
+            canvas.drawRRect(rrect, _strokePaint);
+          } else {
+            // Bordo sottile e sbiadito per gli incompatibili
+            _strokePaint.color = taskColor.withValues(alpha: 0.05);
+            _strokePaint.strokeWidth = 1.0;
+            canvas.drawRRect(rrect, _strokePaint);
+          }
+        } else if (isThisTaskSelected) {
+          final Path borderPath = Path();
+          bool isPathEmpty = true;
+          if (!cell.hasTop) {
+            borderPath.moveTo(rect.left + tl, rect.top);
+            borderPath.lineTo(rect.right - tr, rect.top);
+            isPathEmpty = false;
+          }
+          if (!cell.hasRight) {
+            if (isPathEmpty || cell.hasTop) {
+              borderPath.moveTo(rect.right, rect.top + tr);
+              isPathEmpty = false;
+            } else {
+              borderPath.arcToPoint(
+                Offset(rect.right, rect.top + tr),
+                radius: Radius.circular(tr),
+              );
+            }
+            borderPath.lineTo(rect.right, rect.bottom - br);
+          }
+          if (!cell.hasBottom) {
+            if (isPathEmpty || cell.hasRight) {
+              borderPath.moveTo(rect.right - br, rect.bottom);
+              isPathEmpty = false;
+            } else {
+              borderPath.arcToPoint(
+                Offset(rect.right - br, rect.bottom),
+                radius: Radius.circular(br),
+              );
+            }
+            borderPath.lineTo(rect.left + bl, rect.bottom);
+          }
+          if (!cell.hasLeft) {
+            if (isPathEmpty || cell.hasBottom) {
+              borderPath.moveTo(rect.left, rect.bottom - bl);
+              isPathEmpty = false;
+            } else {
+              borderPath.arcToPoint(
+                Offset(rect.left, rect.bottom - bl),
+                radius: Radius.circular(bl),
+              );
+            }
+            borderPath.lineTo(rect.left, rect.top + tl);
+            if (!cell.hasTop) {
+              borderPath.arcToPoint(
+                Offset(rect.left + tl, rect.top),
+                radius: Radius.circular(tl),
+              );
+            }
+          }
+          canvas.drawPath(borderPath, _borderPaint);
+        } else if (isCellSelected) {
+          _strokePaint.color = Colors.white;
+          _strokePaint.strokeWidth = 2.0;
+          canvas.drawRRect(rrect, _strokePaint);
+        } else {
+          final double opacity = isAnyTaskSelected ? 0.05 : 0.3;
+          _strokePaint.color = taskColor.withValues(alpha: opacity);
+          _strokePaint.strokeWidth = 1.0;
+          canvas.drawRRect(rrect, _strokePaint);
+        }
+
+        // --- 5. DISEGNO TESTO ---
+        if (!cell.hasTop && !cell.hasLeft) {
+          final double textAlpha;
+          if (isSwapMode) {
+            final bool isSource = tid == swapSourceTaskId;
+            final bool isCompatible = swapCompatibleIds?.contains(tid) ?? false;
+            textAlpha = (isSource || isCompatible) ? 1.0 : 0.15;
+          } else {
+            textAlpha = (!isAnyTaskSelected || isThisTaskSelected) ? 1.0 : 0.25;
+          }
+          final textStyle = TextStyle(
+            color: Colors.white.withValues(alpha: textAlpha),
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          );
+          _textPainter.text = TextSpan(
+            text: tid.formattedTaskId,
+            style: textStyle,
+          );
+          _textPainter.layout(maxWidth: rect.width - 12);
+          final double textTop =
+              rect.top + (rect.height - _textPainter.height) / 2;
+          _textPainter.paint(canvas, Offset(rect.left + 8, textTop));
+        }
+
+        // --- 6. DISEGNO BADGE (Isolato e sempre vivido) ---
+        final endCoord = layout.taskEndCoordinates[cell.taskId];
+        final isAbsoluteEnd =
+            endCoord != null &&
+            endCoord.$1 == r &&
+            endCoord.$2 == cell.colIndex;
+
+        if (isAbsoluteEnd &&
+            (cell.isCompletedReal == true || cell.progress >= 0.99)) {
+          final double badgeSize = 20.0;
+          final double centerX = rect.right - 14.0;
+          final double centerY = rect.top + rect.height / 2;
+
+          // Paint isolati per non ereditare nulla
+          final Paint bCircle = Paint()
+            ..color = const Color(0xFF2E7D32)
+            ..style = PaintingStyle.fill;
+          final Paint bBorder = Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5;
+          final Paint bCheck = Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0
+            ..strokeCap = StrokeCap.round;
+
+          canvas.drawCircle(Offset(centerX, centerY), badgeSize / 2, bCircle);
+          canvas.drawCircle(Offset(centerX, centerY), badgeSize / 2, bBorder);
+
+          final checkPath = Path()
+            ..moveTo(centerX - 4.5, centerY)
+            ..lineTo(centerX - 1.5, centerY + 3.0)
+            ..lineTo(centerX + 4.5, centerY - 2.5);
+          canvas.drawPath(checkPath, bCheck);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant GanttTasksPainter oldDelegate) {
+    return oldDelegate.layout != layout ||
+        oldDelegate.selectedTaskId != selectedTaskId ||
+        oldDelegate.swapSourceTaskId != swapSourceTaskId ||
+        oldDelegate.swapCompatibleIds != swapCompatibleIds ||
+        oldDelegate.selectedCells != selectedCells;
+  }
+}

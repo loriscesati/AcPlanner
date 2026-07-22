@@ -2,15 +2,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ac_planner/state/solver_state.dart';
 import 'package:ac_planner/state/app_config_state.dart';
 import 'package:ac_planner/state/data_state.dart';
-import 'package:ac_planner/models/planner_models.dart';
+import 'package:ac_planner/services/kpi_engine.dart';
 import 'package:ac_planner/services/api_service.dart';
 import 'package:ac_planner/services/backend_manager.dart';
 import 'package:ac_planner/services/settings_service.dart';
 
-// Usiamo Fake invece di Mock per evitare errori di implementazione incompleta 
+// Usiamo Fake invece di Mock per evitare errori di implementazione incompleta
 // senza dover usare build_runner.
 class MockApiService extends Fake implements ApiService {}
+
 class MockBackendManager extends Fake implements BackendManager {}
+
 class MockSettingsService extends Fake implements SettingsService {
   @override
   int? getNMax() => null;
@@ -21,15 +23,13 @@ class MockSettingsService extends Fake implements SettingsService {
   @override
   double? getBufferTime() => null;
   @override
-  double? getTravelTimeBetweenTasks() => null;
-  @override
   double? getRelativeGapLimit() => null;
   @override
   int? getMaxTimeInSeconds() => null;
   @override
-  bool? getAllowMultipleTasks() => null;
-  @override
   String? getWeightsConfig() => null;
+  @override
+  double? getOvertimeLimit() => null;
 
   @override
   Future<void> setHMax(double value) async {}
@@ -38,15 +38,13 @@ class MockSettingsService extends Fake implements SettingsService {
   @override
   Future<void> setBufferTime(double value) async {}
   @override
-  Future<void> setTravelTimeBetweenTasks(double value) async {}
-  @override
   Future<void> setRelativeGapLimit(double value) async {}
   @override
   Future<void> setMaxTimeInSeconds(int value) async {}
   @override
-  Future<void> setAllowMultipleTasks(bool value) async {}
-  @override
   Future<void> setWeightsConfig(String json) async {}
+  @override
+  Future<void> setOvertimeLimit(double value) async {}
   @override
   Future<void> setVansCount(int value) async {}
   @override
@@ -62,94 +60,142 @@ void main() {
 
   setUp(() {
     solverState = SolverState(
-      apiService: MockApiService(), 
-      backendManager: MockBackendManager()
+      apiService: MockApiService(),
+      backendManager: MockBackendManager(),
     );
     configState = AppConfigState(settingsService: MockSettingsService());
     dataState = DataState();
   });
 
-  group('KPI Logic Regression Tests', () {
-    test('Scenario 1: Capacity with Saturday Overtime', () {
+  group('KPI Logic Regression Tests (Backend Delegated)', () {
+    test('Scenario 1: Capacity with Saturday Overtime Parsing', () {
       configState.setNMax(10);
       configState.setHMax(8);
       configState.setReferenceMonth(DateTime(2024, 5, 1)); // Maggio 2024
-      
-      // Impostiamo straordinario (10 tecnici, mezza giornata) su tutti i sabati di Maggio
-      final sabati = [4, 11, 18, 25];
-      for (var d in sabati) {
-        dataState.updateOvertime(DateTime(2024, 5, d), OvertimeConfig(numTecnici: 10, mezzaGiornata: true));
-      }
-      
-      // Maggio 2024: 31 giorni
-      // Domeniche: 5, 12, 19, 26 (4) -> Escluse
-      // Sabati: 4, 11, 18, 25 (4) -> 4 ore ciascuno (straordinario mezza giornata)
-      // Feriali: 31 - 4 - 4 = 23 -> 8 ore ciascuno
-      // Capacità = (23 * 10 * 8) + (4 * 10 * 4) = 1840 + 160 = 2000 ore.
-      
-      solverState.update(configState, dataState);
-      
-      // Simuliamo 1000 ore pianificate
-      final today = DateTime.now();
-      solverState.setScheduleForTesting([
-        ScheduleEntry(date: today, technicianId: "1", taskId: "T1", hours: 1000.0),
-      ]);
-      
-      expect(solverState.saturationPercentage, 0.5); // 1000 / 2000
+
+      solverState.setDependencies(configState, dataState);
+
+      // Simuliamo la risposta del backend contenente il calcolo corretto
+      solverState.loadResults(
+        schedule: [],
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 1080.0,
+          "theoreticalCapacity": 270.0,
+          "saturationIndex": 50.0,
+          "completionRate": 1.0,
+          "completedTasks": 1,
+          "totalProjects": 1,
+          "vansAvailable": 2.0,
+          "vansTotal": 2,
+          "vansUtilization": 0.5,
+          "warningMezzi": false,
+          "isCapacityZero": false,
+          "isTaskTotalZero": false,
+          "totalNeededDays": 10,
+          "totalPlannedDays": 10,
+        },
+      );
+
+      expect(solverState.saturationPercentage, 0.5); // 50% = 0.5
     });
 
-    test('Scenario 2: Unavailabilities reduce capacity', () {
+    test('Scenario 2: Unavailabilities reduce capacity Parsing', () {
       configState.setNMax(1);
       configState.setHMax(8);
       configState.setReferenceMonth(DateTime(2024, 5, 1));
-      
-      // Sabato è disabilitato di default nel nuovo sistema.
-      
-      // Solo feriali: 23 giorni * 8 ore = 184 ore capacity.
-      // Aggiungiamo 10 giorni di indisponibilità (che riducono i tecnici)
-      for(int i=1; i<=10; i++) {
-        dataState.updateModifier(DateTime(2024, 5, i), CalendarTag.tecnicoIndisponibile, true);
-      }
-      
-      // Nuova capacità: (23 - giorni_ferie_feriali) * 8
-      // Dal 1 al 10 Maggio 2024 ci sono 2 sabati (4, 11) e 2 domeniche (5, 12).
-      // Ferie feriali: 1, 2, 3, 6, 7, 8, 9, 10 (8 giorni).
-      // Capacità = (23 - 8) * 8 = 15 * 8 = 120 ore.
-      
-      solverState.update(configState, dataState);
-      
-      solverState.setScheduleForTesting([
-        ScheduleEntry(date: DateTime.now(), technicianId: "1", taskId: "T1", hours: 60.0),
-      ]);
-      
-      expect(solverState.saturationPercentage, 0.5); // 60 / 120
+
+      solverState.setDependencies(configState, dataState);
+
+      // Simuliamo la risposta del backend per scenario 2
+      solverState.loadResults(
+        schedule: [],
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 56.0,
+          "theoreticalCapacity": 15.0,
+          "saturationIndex": (7.0 / 15.0) * 100,
+          "completionRate": 1.0,
+          "completedTasks": 1,
+          "totalProjects": 1,
+          "vansAvailable": 2.0,
+          "vansTotal": 2,
+          "vansUtilization": 0.5,
+          "warningMezzi": false,
+          "isCapacityZero": false,
+          "isTaskTotalZero": false,
+          "totalNeededDays": 10,
+          "totalPlannedDays": 10,
+        },
+      );
+
+      expect(solverState.saturationPercentage, closeTo(7 / 15, 0.001));
     });
 
-    test('Scenario 3: Vans Utilization and Warning', () {
+    test('Scenario 3: Vans Utilization and Warning Parsing', () {
       configState.setVansCount(2);
-      configState.setNMax(5); // Warning: 5 > 2 * 2 = 4 -> True
-      
-      // SolverState usa DateTime.now() per i KPI "oggi", quindi dobbiamo allinearci
+      configState.setNMax(5);
+
       final now = DateTime.now();
       final today = DateTime(now.year, now.month, now.day);
-      
-      // Impostiamo il mese di riferimento coerente
       configState.setReferenceMonth(today);
-      
-      dataState.updateModifier(today, CalendarTag.demo, true);
-      
-      // Disponibili: 2 - 1 = 1 furgone.
-      solverState.update(configState, dataState);
-      
-      expect(solverState.vansText, "1/2");
+
+      solverState.setDependencies(configState, dataState);
+
+      solverState.loadResults(
+        schedule: [],
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 8.0,
+          "theoreticalCapacity": 15.0,
+          "saturationIndex": 10.0,
+          "completionRate": 1.0,
+          "completedTasks": 1,
+          "totalProjects": 1,
+          "vansAvailable": 1.0,
+          "vansTotal": 2,
+          "vansUtilization": 0.5,
+          "warningMezzi": true,
+          "isCapacityZero": false,
+          "isTaskTotalZero": false,
+          "totalNeededDays": 10,
+          "totalPlannedDays": 10,
+        },
+      );
+
+      expect(solverState.vansText, "1.0 su 2 (50%)");
       expect(solverState.hasVansWarning, true);
-      
-      // Simuliamo 1 task oggi
-      solverState.setScheduleForTesting([
-        ScheduleEntry(date: today, technicianId: "1", taskId: "T1", hours: 8.0),
-      ]);
-      
-      expect(solverState.vansUtilization, 0.5); // Disponibilità: 1/2 furgoni disponibili
+      expect(solverState.vansUtilization, 0.5);
+    });
+
+    test('Scenario 4: KpiResult parsing from map', () {
+      final kpi = KpiResult.fromMap(const {
+        "plannedHours": 100.0,
+        "theoreticalCapacity": 200.0,
+        "saturationIndex": 50.0,
+        "completionRate": 0.8,
+        "completedTasks": 8,
+        "totalProjects": 10,
+        "vansAvailable": 1.5,
+        "vansTotal": 5,
+        "vansUtilization": 0.7,
+        "warningMezzi": true,
+        "isCapacityZero": false,
+        "isTaskTotalZero": false,
+        "totalNeededDays": 12,
+        "totalPlannedDays": 10,
+      });
+
+      expect(kpi.plannedHours, 100.0);
+      expect(kpi.theoreticalCapacity, 200.0);
+      expect(kpi.saturationIndex, 50.0);
+      expect(kpi.completionRate, 0.8);
+      expect(kpi.completedTasks, 8);
+      expect(kpi.totalProjects, 10);
+      expect(kpi.vansAvailable, 1.5);
+      expect(kpi.vansTotal, 5);
+      expect(kpi.vansUtilization, 0.7);
+      expect(kpi.warningMezzi, true);
     });
   });
 }

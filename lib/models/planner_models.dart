@@ -1,8 +1,12 @@
+// ignore_for_file: avoid_print
+
+import '../core/app_logger.dart';
 
 /// Rappresenta un cantiere/task caricato dall'utente.
+/// Contiene i campi per la data inizio forzata (isFixed, startDateUserJ, maxDeviationJ).
 class TaskModel {
   final String id;
-  final double wJ; // Minuti totali (dal file Excel)
+  final double wJ; // Ore totali (dal file Excel)
   final String? dueDate;
   final int priorita;
   final bool isFixed;
@@ -12,13 +16,23 @@ class TaskModel {
   final String? idCommessa;
   final String? idLavorazione;
   final int nTecnici;
-  final DateTime? preferredStartDate;
-  final double travelTime; // Ore di spostamento
   final bool preemptionLock;
   final int? maxDeviationJ;
   final bool isManualModification;
   final double? penaltyDelay;
   final double? penaltySplit;
+  final List<int>? customVector;
+  final bool? isTrasferta;
+  final bool isStandby;
+
+  // New KPI fields from backend response
+  final int workingDaysNeeded;
+  final int workingDaysPlanned;
+  final bool isStarted;
+  final bool isCompletedReal;
+  final bool isCompletedSolver;
+  final double progressReal;
+  final String? venditore;
 
   TaskModel({
     required this.id,
@@ -32,34 +46,58 @@ class TaskModel {
     this.idCommessa,
     this.idLavorazione,
     this.nTecnici = 1,
-    this.preferredStartDate,
-    this.travelTime = 0.0,
     this.preemptionLock = false,
     this.maxDeviationJ,
     this.isManualModification = false,
     this.penaltyDelay,
     this.penaltySplit,
+    this.customVector,
+    this.isTrasferta = false,
+    this.isStandby = false,
+    this.workingDaysNeeded = 0,
+    this.workingDaysPlanned = 0,
+    this.isStarted = false,
+    this.isCompletedReal = false,
+    this.isCompletedSolver = false,
+    this.progressReal = 0.0,
+    this.venditore,
   });
 
   factory TaskModel.fromMap(Map<String, dynamic> map) {
+    List<int>? customVec;
+    if (map['custom_vector'] != null) {
+      if (map['custom_vector'] is List) {
+        customVec = (map['custom_vector'] as List)
+            .map((x) => parseAsInt(x))
+            .toList();
+      }
+    }
     return TaskModel(
       id: map['ID_Task']?.toString() ?? 'Unknown',
-      wJ: _parseAsDouble(map['W_j']),
+      wJ: parseAsDouble(map['W_j']),
       dueDate: map['Due_Date']?.toString(),
-      priorita: map['Priorita'] ?? map['Local_Priority_Boost']?.toInt() ?? 5,
-      isFixed: map['IsFixed'] ?? false,
-      nMaxLocalJ: map['N_max_local_j'] as int?,
+      priorita: parseAsInt(map['Priorita'] ?? map['Local_Priority_Boost'], 5),
+      isFixed: parseAsBool(map['IsFixed']),
+      nMaxLocalJ: parseAsIntNullable(map['N_max_local_j']),
       startDateUserJ: map['StartDate_User_j']?.toString(),
       deadlineJ: map['Deadline_j']?.toString(),
       idCommessa: map['ID_Commessa']?.toString(),
       idLavorazione: map['ID_Lavorazione']?.toString(),
-      nTecnici: map['N_Tecnici'] ?? 1,
-      preferredStartDate: map['preferredStartDate'] != null ? DateTime.tryParse(map['preferredStartDate'].toString()) : null,
-      travelTime: _parseAsDouble(map['Travel_Time'] ?? 0.0),
-      preemptionLock: map['Preemption_Lock'] ?? false,
-      maxDeviationJ: map['Max_Deviation_j'] as int?,
-      penaltyDelay: _parseAsDouble(map['Penalty_Delay'] ?? 2.0),
-      penaltySplit: _parseAsDouble(map['Penalty_Split'] ?? 5.0),
+      nTecnici: parseAsInt(map['N_Tecnici'], 1),
+      preemptionLock: parseAsBool(map['Preemption_Lock']),
+      maxDeviationJ: parseAsIntNullable(map['Max_Deviation_j']),
+      penaltyDelay: parseAsDouble(map['Penalty_Delay'], 2.0),
+      penaltySplit: parseAsDouble(map['Penalty_Split'], 5.0),
+      customVector: customVec,
+      isTrasferta: parseAsBool(map['IsTrasferta']),
+      isStandby: parseAsBool(map['IsStandby'] ?? map['is_standby']),
+      workingDaysNeeded: parseAsInt(map['working_days_needed']),
+      workingDaysPlanned: parseAsInt(map['working_days_planned']),
+      isStarted: parseAsBool(map['is_started']),
+      isCompletedReal: parseAsBool(map['is_completed_real']),
+      isCompletedSolver: parseAsBool(map['is_completed_solver']),
+      progressReal: parseAsDouble(map['progress_real']),
+      venditore: map['venditore']?.toString(),
     );
   }
 
@@ -76,40 +114,98 @@ class TaskModel {
       'ID_Commessa': idCommessa,
       'ID_Lavorazione': idLavorazione,
       'N_Tecnici': nTecnici,
-      'preferredStartDate': preferredStartDate?.toIso8601String().split('T')[0],
-      'Travel_Time': travelTime,
       'Preemption_Lock': preemptionLock,
       'Max_Deviation_j': maxDeviationJ,
       'Penalty_Delay': penaltyDelay,
       'Penalty_Split': penaltySplit,
+      'custom_vector': customVector,
+      'IsTrasferta': isTrasferta ?? false,
+      'IsStandby': isStandby,
+      'working_days_needed': workingDaysNeeded,
+      'working_days_planned': workingDaysPlanned,
+      'is_started': isStarted,
+      'is_completed_real': isCompletedReal,
+      'is_completed_solver': isCompletedSolver,
+      'progress_real': progressReal,
+      'venditore': venditore,
     };
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({double? hMax}) {
+    final defaultLimit = (hMax != null && hours < hMax) ? 1 : 2;
     return {
       'ID_Task': id,
       'W_j': hours,
       'Due_Date': dueDate,
       'Priorita': priorita,
       'IsFixed': isFixed,
-      'N_max_local_j': nMaxLocalJ,
+      'N_max_local_j': nMaxLocalJ ?? defaultLimit,
       'StartDateUserj': startDateUserJ,
       'Deadline_j': deadlineJ,
       'ID_Commessa': idCommessa,
       'ID_Lavorazione': idLavorazione,
       'N_Tecnici': nTecnici,
-      'preferredStartDate': preferredStartDate?.toIso8601String().split('T')[0],
-      'Travel_Time': travelTime,
       'Preemption_Lock': preemptionLock,
       'Max_Deviation_j': maxDeviationJ,
       'Penalty_Delay': penaltyDelay,
       'Penalty_Split': penaltySplit,
+      'custom_vector': customVector,
+      'IsTrasferta': isTrasferta ?? false,
+      'IsStandby': isStandby,
+      'working_days_needed': workingDaysNeeded,
+      'working_days_planned': workingDaysPlanned,
+      'is_started': isStarted,
+      'is_completed_real': isCompletedReal,
+      'is_completed_solver': isCompletedSolver,
+      'progress_real': progressReal,
+      'venditore': venditore,
     };
   }
 
-  /// Converte i minuti (wJ) in ore per l'algoritmo e i KPI
-  double get hours => wJ / 60.0;
+  /// wJ è espresso in ore all'interno dell'applicazione
+  double get hours => wJ;
   double get oreTot => hours;
+
+  List<int> calculateRequiredWorkforceVector({
+    required double hMax,
+    double overtimeLimit = 0.0,
+    bool ignoreCustom = false,
+    bool rawTheoretical = false,
+  }) {
+    if (!rawTheoretical && !ignoreCustom && customVector != null && customVector!.isNotEmpty) {
+      return customVector!;
+    }
+    final int capTecnici = nMaxLocalJ ?? (hours < hMax ? 1 : 2);
+    final double capacityPerDay = capTecnici * hMax;
+
+    if (capacityPerDay <= 0) return [];
+
+    final int daysPieni = (hours / capacityPerDay).floor();
+    final double oreResiduo = hours - (daysPieni * capacityPerDay);
+
+    List<int> vector = [];
+    if (oreResiduo > 1e-5) {
+      final int calculatedTecniciResiduo = (oreResiduo / hMax).ceil();
+      if (!rawTheoretical && calculatedTecniciResiduo == 1 && daysPieni > 0 && overtimeLimit > 0.0 && (oreResiduo <= capTecnici * overtimeLimit + 1e-5)) {
+        vector = List<int>.filled(daysPieni, capTecnici);
+      } else {
+        int tecniciResiduo = calculatedTecniciResiduo;
+        if (!rawTheoretical) {
+          if (capTecnici >= 4) {
+            if (tecniciResiduo < 3) {
+              tecniciResiduo = 3;
+            }
+          } else {
+            tecniciResiduo = capTecnici;
+          }
+        }
+        vector = [...List<int>.filled(daysPieni, capTecnici), tecniciResiduo];
+      }
+    } else {
+      vector = List<int>.filled(daysPieni, capTecnici);
+    }
+    return vector;
+  }
 
   TaskModel copyWith({
     String? id,
@@ -123,13 +219,22 @@ class TaskModel {
     String? idCommessa,
     String? idLavorazione,
     int? nTecnici,
-    DateTime? preferredStartDate,
-    double? travelTime,
     bool? preemptionLock,
     int? maxDeviationJ,
     bool? isManualModification,
     double? penaltyDelay,
     double? penaltySplit,
+    List<int>? customVector,
+    bool clearCustomVector = false,
+    bool? isTrasferta,
+    bool? isStandby,
+    int? workingDaysNeeded,
+    int? workingDaysPlanned,
+    bool? isStarted,
+    bool? isCompletedReal,
+    bool? isCompletedSolver,
+    double? progressReal,
+    String? venditore,
   }) {
     return TaskModel(
       id: id ?? this.id,
@@ -143,45 +248,119 @@ class TaskModel {
       idCommessa: idCommessa ?? this.idCommessa,
       idLavorazione: idLavorazione ?? this.idLavorazione,
       nTecnici: nTecnici ?? this.nTecnici,
-      preferredStartDate: preferredStartDate ?? this.preferredStartDate,
-      travelTime: travelTime ?? this.travelTime,
       preemptionLock: preemptionLock ?? this.preemptionLock,
       maxDeviationJ: maxDeviationJ ?? this.maxDeviationJ,
       isManualModification: isManualModification ?? this.isManualModification,
       penaltyDelay: penaltyDelay ?? this.penaltyDelay,
       penaltySplit: penaltySplit ?? this.penaltySplit,
+      customVector: clearCustomVector
+          ? null
+          : (customVector ?? this.customVector),
+      isTrasferta: isTrasferta ?? this.isTrasferta,
+      isStandby: isStandby ?? this.isStandby,
+      workingDaysNeeded: workingDaysNeeded ?? this.workingDaysNeeded,
+      workingDaysPlanned: workingDaysPlanned ?? this.workingDaysPlanned,
+      isStarted: isStarted ?? this.isStarted,
+      isCompletedReal: isCompletedReal ?? this.isCompletedReal,
+      isCompletedSolver: isCompletedSolver ?? this.isCompletedSolver,
+      progressReal: progressReal ?? this.progressReal,
+      venditore: venditore ?? this.venditore,
     );
   }
 
-  static double _parseAsDouble(dynamic value) {
-    if (value == null) return 0.0;
+  static double parseAsDouble(dynamic value, [double defaultValue = 0.0]) {
+    if (value == null) return defaultValue;
     if (value is num) return value.toDouble();
-    return double.tryParse(value.toString().replaceAll(',', '.')) ?? 0.0;
+
+    final str = value.toString().trim();
+    if (str.isEmpty) return defaultValue;
+
+    // Gestione formato europeo/italiano (es. "1.250,50" -> 1250.5)
+    if (str.contains('.') && str.contains(',')) {
+      final dotIdx = str.indexOf('.');
+      final commaIdx = str.indexOf(',');
+      if (commaIdx > dotIdx) {
+        // Il punto è separatore delle migliaia, la virgola è decimale
+        final cleaned = str.replaceAll('.', '').replaceAll(',', '.');
+        return double.tryParse(cleaned) ?? defaultValue;
+      } else {
+        // Viceversa (formato anglosassone con virgola migliaia e punto decimale)
+        final cleaned = str.replaceAll(',', '');
+        return double.tryParse(cleaned) ?? defaultValue;
+      }
+    }
+
+    // Se c'è solo la virgola, la trasformiamo in punto
+    if (str.contains(',')) {
+      return double.tryParse(str.replaceAll(',', '.')) ?? defaultValue;
+    }
+
+    return double.tryParse(str) ?? defaultValue;
+  }
+
+  static int parseAsInt(dynamic value, [int defaultValue = 0]) {
+    if (value == null) return defaultValue;
+    if (value is num) return value.toInt();
+    final str = value.toString().trim();
+    if (str.isEmpty) return defaultValue;
+    return int.tryParse(str) ?? double.tryParse(str)?.toInt() ?? defaultValue;
+  }
+
+  static int? parseAsIntNullable(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toInt();
+    final str = value.toString().trim();
+    if (str.isEmpty) return null;
+    return int.tryParse(str) ?? double.tryParse(str)?.toInt();
+  }
+
+  static bool parseAsBool(dynamic value, [bool defaultValue = false]) {
+    if (value == null) return defaultValue;
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    final str = value.toString().trim().toLowerCase();
+    if (str == 'true' || str == '1') return true;
+    if (str == 'false' || str == '0') return false;
+    return defaultValue;
+  }
+
+  static Map<String, dynamic> safeExtractMap(dynamic value) {
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    return {};
+  }
+
+  static List<dynamic> safeExtractList(dynamic value) {
+    if (value is List) {
+      return value;
+    }
+    return [];
   }
 }
 
-enum CalendarTag { tecnicoIndisponibile, chiusuraAziendale, meccanico, demo, straordinario }
+enum CalendarTag {
+  tecnicoIndisponibile,
+  chiusuraAziendale,
+  meccanico,
+  demo,
+  straordinario,
+}
 
 class OvertimeConfig {
   int numTecnici;
   bool mezzaGiornata;
 
-  OvertimeConfig({
-    this.numTecnici = 1,
-    this.mezzaGiornata = false,
-  });
+  OvertimeConfig({this.numTecnici = 1, this.mezzaGiornata = false});
 
   Map<String, dynamic> toMap() {
-    return {
-      'num_tecnici': numTecnici,
-      'mezza_giornata': mezzaGiornata,
-    };
+    return {'num_tecnici': numTecnici, 'mezza_giornata': mezzaGiornata};
   }
 
   factory OvertimeConfig.fromMap(Map<String, dynamic> map) {
     return OvertimeConfig(
-      numTecnici: map['num_tecnici'] ?? 1,
-      mezzaGiornata: map['mezza_giornata'] ?? false,
+      numTecnici: TaskModel.parseAsInt(map['num_tecnici'], 1),
+      mezzaGiornata: TaskModel.parseAsBool(map['mezza_giornata']),
     );
   }
 }
@@ -200,6 +379,21 @@ class DayCapacityModifiers {
     this.demo = 0,
     this.straordinario,
   });
+
+  DayCapacityModifiers clone() {
+    return DayCapacityModifiers(
+      tecnicoIndisponibile: tecnicoIndisponibile,
+      chiusuraAziendale: chiusuraAziendale,
+      meccanico: meccanico,
+      demo: demo,
+      straordinario: straordinario != null
+          ? OvertimeConfig(
+              numTecnici: straordinario!.numTecnici,
+              mezzaGiornata: straordinario!.mezzaGiornata,
+            )
+          : null,
+    );
+  }
 
   bool get isEmpty =>
       tecnicoIndisponibile == 0 &&
@@ -224,18 +418,20 @@ class DayCapacityModifiers {
 
   factory DayCapacityModifiers.fromMap(Map<String, dynamic> map) {
     return DayCapacityModifiers(
-      tecnicoIndisponibile: map['tecnico_indisponibile'] ?? 0,
-      chiusuraAziendale: map['chiusura_aziendale'] ?? false,
-      meccanico: map['meccanico'] ?? 0,
-      demo: map['demo'] ?? 0,
-      straordinario: map['straordinario'] != null ? OvertimeConfig.fromMap(map['straordinario']) : null,
+      tecnicoIndisponibile: TaskModel.parseAsInt(map['tecnico_indisponibile']),
+      chiusuraAziendale: TaskModel.parseAsBool(map['chiusura_aziendale']),
+      meccanico: TaskModel.parseAsInt(map['meccanico']),
+      demo: TaskModel.parseAsInt(map['demo']),
+      straordinario: map['straordinario'] != null
+          ? OvertimeConfig.fromMap(
+              TaskModel.safeExtractMap(map['straordinario']),
+            )
+          : null,
     );
   }
 }
 
 enum JobStatus { idle, queued, processing, completed, failed }
-
-
 
 /// Rappresenta un singolo blocco nel programma ottimizzato.
 class ScheduleEntry {
@@ -244,20 +440,52 @@ class ScheduleEntry {
   final String taskId;
   final double hours;
 
+  // KPI fields
+  final int workingDaysNeeded;
+  final int workingDaysPlanned;
+  final bool isCompletedReal;
+  final bool isCompletedSolver;
+  final double progressReal;
+
   ScheduleEntry({
     required this.date,
     required this.technicianId,
     required this.taskId,
     required this.hours,
+    this.workingDaysNeeded = 0,
+    this.workingDaysPlanned = 0,
+    this.isCompletedReal = false,
+    this.isCompletedSolver = false,
+    this.progressReal = 0.0,
   });
 
-  factory ScheduleEntry.fromMap(Map<String, dynamic> map) {
-    return ScheduleEntry(
-      date: DateTime.parse(map['date']),
-      technicianId: map['technician_id'].toString(),
-      taskId: map['task_id']?.toString() ?? 'Unknown',
-      hours: (map['hours'] as num).toDouble(),
+  factory ScheduleEntry.fromMap(Map<String, dynamic> json) {
+    final entry = ScheduleEntry(
+      date: DateTime.tryParse(json['date']?.toString() ?? '') ?? DateTime.now(),
+      technicianId: json['technician_id']?.toString() ?? '',
+      taskId: json['task_id']?.toString() ?? 'Unknown',
+      hours: TaskModel.parseAsDouble(json['hours']),
+      workingDaysNeeded: TaskModel.parseAsInt(json['working_days_needed']),
+      workingDaysPlanned: TaskModel.parseAsInt(json['working_days_planned']),
+      isCompletedReal: TaskModel.parseAsBool(json['is_completed_real']),
+      isCompletedSolver: TaskModel.parseAsBool(json['is_completed_solver']),
+      progressReal: TaskModel.parseAsDouble(json['progress_real']),
     );
+    return entry;
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'date': date.toIso8601String().split('T')[0],
+      'technician_id': technicianId,
+      'task_id': taskId,
+      'hours': hours,
+      'working_days_needed': workingDaysNeeded,
+      'working_days_planned': workingDaysPlanned,
+      'is_completed_real': isCompletedReal,
+      'is_completed_solver': isCompletedSolver,
+      'progress_real': progressReal,
+    };
   }
 }
 
@@ -271,6 +499,9 @@ class SolverParameterMetadata {
   final String description;
   final dynamic warningMin;
   final dynamic warningMax;
+  final double step;
+  final bool visibleInUi;
+  final bool deprecated;
 
   const SolverParameterMetadata({
     required this.key,
@@ -282,6 +513,9 @@ class SolverParameterMetadata {
     required this.description,
     this.warningMin,
     this.warningMax,
+    this.step = 1.0,
+    this.visibleInUi = true,
+    this.deprecated = false,
   });
 
   bool isDefault(dynamic value) => value == defaultValue;
@@ -295,209 +529,263 @@ class SolverParameterMetadata {
 }
 
 class SolverMetadataRegistry {
-  static const List<SolverParameterMetadata> parameters = [
-    // Business / Completion
+  static final List<SolverParameterMetadata> parameters = [
     SolverParameterMetadata(
-      key: 'weight_completion_bonus',
-      name: 'Bonus Completamento Task',
-      defaultValue: 2000000,
-      min: 0,
+      key: 'weight_multi_block_penalty',
+      name: 'Continuità Lavoro',
+      defaultValue: -10000000,
+      min: -15000000,
+      max: -5000000,
+      category: 'Logistica e Continuità',
+      description:
+          'Più alto è il valore, più il sistema eviterà di spezzare i cantieri in giorni diversi.',
+    ),
+    SolverParameterMetadata(
+      key: 'weight_week_homogeneity_penalty',
+      name: 'Bilanciamento Settimanale',
+      defaultValue: -2000,
+      min: -4000,
+      max: 0,
+      category: 'Logistica e Continuità',
+      description:
+          'Evita sbalzi di carico: mantiene il lavoro costante tra una settimana e l\'altra.',
+    ),
+    SolverParameterMetadata(
+      key: 'completion_bonus',
+      name: 'Completamento Cantiere',
+      defaultValue: 1000000,
+      min: 500000,
       max: 10000000,
-      category: 'Completamento',
-      description: 'Premio per ogni task completato al 100%.',
-      warningMin: 100000,
+      category: 'Obiettivi e Scadenze',
+      description:
+          'Importanza data al finire completamente un lavoro rispetto a lasciarlo parzialmente fatto.',
     ),
-    // Stuck / SNF
     SolverParameterMetadata(
-      key: 'weight_stuck_penalty',
-      name: 'Penalità Task Incompleto (Stuck)',
-      defaultValue: -3000000,
-      min: -10000000,
-      max: 0,
-      category: 'Stuck/SNF',
-      description: 'Massima penalità per task iniziati ma non finiti.',
-      warningMax: -100000,
+      key: 'hourly_base',
+      name: 'Saturazione Tecnici',
+      defaultValue: 40000,
+      min: 20000,
+      max: 50000,
+      category: 'Efficienza e Performance',
+      description:
+          'Incoraggia il sistema a sfruttare al massimo tutte le ore disponibili dei tecnici.',
     ),
-    // Continuity / Fragmentation
     SolverParameterMetadata(
-      key: 'weight_fragmentation_penalty',
-      name: 'Penalità Frammentazione',
+      key: 'compaction_penalty',
+      name: 'Velocità Esecuzione',
       defaultValue: -1500,
-      min: -50000,
+      min: -5000,
       max: 0,
-      category: 'Continuità',
-      description: 'Malus per ogni giorno extra su cui viene spalmato un task.',
-      warningMax: -100,
+      category: 'Efficienza e Performance',
+      description:
+          'Spinge il sistema a chiudere i cantieri il prima possibile invece di diluirli nel mese.',
     ),
     SolverParameterMetadata(
-      key: 'weight_span_penalty',
-      name: 'Penalità Span Temporale',
-      defaultValue: -500,
-      min: -50000,
-      max: 0,
-      category: 'Continuità',
-      description: 'Malus per ogni giorno di distanza tra l\'inizio e la fine di un task.',
-    ),
-    SolverParameterMetadata(
-      key: 'weight_continuity_bonus',
-      name: 'Bonus Consecutività',
-      defaultValue: 1500,
+      key: 'weightperfectfitbonus',
+      name: 'Evita Weekend',
+      defaultValue: 3000,
       min: 0,
-      max: 50000,
-      category: 'Continuità',
-      description: 'Premio per ogni giorno di lavoro consecutivo.',
-      warningMin: 100,
-    ),
-    // Stability
-    SolverParameterMetadata(
-      key: 'weight_tech_stability_bonus',
-      name: 'Bonus Stabilità Tecnico',
-      defaultValue: 2000,
-      min: 0,
-      max: 50000,
-      category: 'Stabilità',
-      description: 'Premio se lo stesso tecnico prosegue sullo stesso task.',
-      warningMin: 100,
-    ),
-    // Deadlines / Early Finish
-    SolverParameterMetadata(
-      key: 'weight_early_finish_factor',
-      name: 'Fattore Chiusura Anticipata',
-      defaultValue: 50,
-      min: 0,
-      max: 100,
-      category: 'Scadenze',
-      description: 'Premio proporzionale ai giorni di anticipo rispetto alla scadenza.',
+      max: 5000,
+      category: 'Logistica e Continuità',
+      description:
+          'Premia i cantieri che iniziano e finiscono durante la settimana.',
     ),
     SolverParameterMetadata(
       key: 'weight_delay_penalty',
-      name: 'Penalità Ritardo',
-      defaultValue: 2000,
-      min: 0,
-      max: 50000,
-      category: 'Scadenze',
-      description: 'Malus per ogni ora di lavoro oltre la scadenza prevista.',
-    ),
-    SolverParameterMetadata(
-      key: 'weight_priority_boost_factor',
-      name: 'Moltiplicatore Priorità',
-      defaultValue: 50,
-      min: 0,
-      max: 1000,
-      category: 'Scadenze',
-      description: 'Aumenta il peso delle ore lavorate sui task con priorità locale alta.',
-    ),
-    // Parallelism / Saturation
-    SolverParameterMetadata(
-      key: 'weight_parallelism_bonus',
-      name: 'Bonus Parallelismo',
-      defaultValue: 150,
-      min: 0,
-      max: 5000,
-      category: 'Parallelismo',
-      description: 'Incentiva l\'uso di più tecnici sullo stesso task per chiuderlo prima.',
-    ),
-    SolverParameterMetadata(
-      key: 'weight_hourly_base',
-      name: 'Pressione Oraria Base',
-      defaultValue: 500,
-      min: 0,
-      max: 1000,
-      category: 'Parallelismo',
-      description: 'Spinta minima per saturare le ore disponibili dei tecnici.',
-    ),
-    // Logistics
-    SolverParameterMetadata(
-      key: 'weight_travel_malus',
-      name: 'Malus Viaggio',
-      defaultValue: -20,
-      min: -1000,
-      max: 0,
-      category: 'Logistica',
-      description: 'Penalità proporzionale al tempo di spostamento.',
-      warningMin: -500,
-    ),
-    SolverParameterMetadata(
-      key: 'weight_concentration_penalty',
-      name: 'Penalità Concentrazione Tecnici',
-      defaultValue: 0,
-      min: -50000,
-      max: 0,
-      category: 'Logistica',
-      description: 'Malus se troppi tecnici lavorano contemporaneamente sullo stesso task.',
-    ),
-    SolverParameterMetadata(
-      key: 'weight_underfill_penalty',
-      name: 'Penalità Inattività (Underfill)',
+      name: 'Priorità Scadenze',
       defaultValue: -1000,
-      min: -5000,
+      min: -20000,
       max: 0,
-      category: 'Logistica',
-      description: 'Malus per ore vuote nel turno di un tecnico attivo.',
-      warningMin: -1000,
-    ),
-    // Thresholds
-    SolverParameterMetadata(
-      key: 'threshold_small_task_limit',
-      name: 'Limite Task Piccolo',
-      defaultValue: 48.0,
-      min: 8.0,
-      max: 200.0,
-      category: 'Soglie',
-      description: 'Sotto queste ore, il solver forza la consecutività.',
-      warningMin: 24.0,
-      warningMax: 120.0,
-    ),
-    SolverParameterMetadata(
-      key: 'threshold_medium_task_limit',
-      name: 'Limite Task Medio',
-      defaultValue: 60.0,
-      min: 8.0,
-      max: 300.0,
-      category: 'Soglie',
-      description: 'Sotto queste ore, scatta la penalità SNF.',
-      warningMin: 48.0,
-    ),
-    SolverParameterMetadata(
-      key: 'threshold_completion_threshold',
-      name: 'Soglia Avanzamento Stuck',
-      defaultValue: 0.7,
-      min: 0.1,
-      max: 0.95,
-      category: 'Soglie',
-      description: 'Percentuale sopra la quale un task è considerato avviato.',
-      warningMin: 0.3,
-      warningMax: 0.9,
-    ),
-    SolverParameterMetadata(
-      key: 'split_threshold',
-      name: 'Soglia Split Task Grandi',
-      defaultValue: 120.0,
-      min: 40.0,
-      max: 500.0,
-      category: 'Soglie',
-      description: 'Task superiori a questa soglia possono essere divisi in due per facilitare la pianificazione.',
+      category: 'Obiettivi e Scadenze',
+      description:
+          'Quanto il sistema deve sforzarsi di rispettare la data di fine prevista.',
     ),
     // Motore
     SolverParameterMetadata(
       key: 'max_time_in_seconds',
       name: 'Time Limit (Secondi)',
-      defaultValue: 30,
-      min: 5,
-      max: 300,
+      defaultValue: 60,
+      min: 30,
+      max: 120,
       category: 'Motore',
-      description: 'Tempo massimo di calcolo del solver.',
+      description:
+          'Tempo massimo di calcolo concesso al solver per cercare la soluzione migliore. Ad esempio, a 60 secondi consente di ottenere un\'ottima pianificazione bilanciata senza attendere troppo tempo.',
     ),
     SolverParameterMetadata(
       key: 'relative_gap_limit',
       name: 'Relative Gap Limit',
-      defaultValue: 0.05,
-      min: 0.01,
-      max: 0.2,
+      defaultValue: 0.005,
+      min: 0.0001,
+      max: 0.01,
       category: 'Motore',
-      description: 'Soglia di arresto basata sulla vicinanza all\'ottimo teorico.',
+      description:
+          'Distanza percentuale massima tollerata rispetto all\'ottimo matematico teorico. Ad esempio, a 0.005 (0.5%) indica al solver di fermarsi non appena trova una soluzione che è distante al massimo lo 0.5% dall\'ottimo assoluto.',
     ),
   ];
+
+  static void updateFromSchema(Map<String, dynamic> schema) {
+    try {
+      final properties = schema['properties'];
+      if (properties is! Map<String, dynamic>) {
+        AppLogger.warn(
+          'CONFIG',
+          'Proprietà non trovate nello schema o non valide.',
+        );
+        return;
+      }
+
+      // Sincronizza la versione di configurazione dei pesi dal backend
+      final settingsVersionSchema = properties['settings_version'];
+      if (settingsVersionSchema is Map<String, dynamic>) {
+        final versionValue = settingsVersionSchema['default'];
+        if (versionValue is int) {
+          SolverWeightsConfig.currentVersion = versionValue;
+          AppLogger.info(
+            'CONFIG',
+            'Aggiornata la versione dei pesi correnti del backend a: $versionValue',
+          );
+        }
+      }
+
+      for (var i = 0; i < parameters.length; i++) {
+        final p = parameters[i];
+        final fieldSchema = properties[p.key];
+        if (fieldSchema is Map<String, dynamic>) {
+          final defaultValue = fieldSchema['default'] ?? p.defaultValue;
+          final min = fieldSchema['minimum'] ?? p.min;
+          final max = fieldSchema['maximum'] ?? p.max;
+          final description = fieldSchema['description'] ?? p.description;
+          final double stepVal = fieldSchema['step'] != null
+              ? (fieldSchema['step'] as num).toDouble()
+              : (fieldSchema['multipleOf'] != null
+                  ? (fieldSchema['multipleOf'] as num).toDouble()
+                  : p.step);
+
+          parameters[i] = SolverParameterMetadata(
+            key: p.key,
+            name: p.name,
+            defaultValue: defaultValue,
+            min: min,
+            max: max,
+            category: p.category,
+            description: description,
+            warningMin: p.warningMin,
+            warningMax: p.warningMax,
+            step: stepVal,
+          );
+          AppLogger.trace(
+            'CONFIG',
+            'Parametro ${p.key} aggiornato: default=$defaultValue, min=$min, max=$max',
+          );
+        }
+      }
+      AppLogger.info(
+        'CONFIG',
+        'SolverMetadataRegistry aggiornato con successo dallo schema del backend.',
+      );
+    } catch (e, stack) {
+      AppLogger.error(
+        'CONFIG',
+        'Errore durante l\'aggiornamento di SolverMetadataRegistry dallo schema: $e\n$stack',
+      );
+    }
+  }
+
+  static void updateFromSolverRegistry(Map<String, dynamic> registry) {
+    try {
+      final List<SolverParameterMetadata> newParams = [];
+      registry.forEach((key, val) {
+        if (val is Map<String, dynamic>) {
+          final p = get(key);
+          final defVal = val['default'];
+          final minVal = val['min'];
+          final maxVal = val['max'];
+          final stepVal = (val['step'] as num?)?.toDouble() ?? p?.step ?? 1.0;
+          final visible =
+              val['visible_in_ui'] as bool? ?? p?.visibleInUi ?? true;
+          final dep = val['deprecated'] as bool? ?? p?.deprecated ?? false;
+
+          newParams.add(
+            SolverParameterMetadata(
+              key: key,
+              name: val['label']?.toString() ?? p?.name ?? key,
+              defaultValue: defVal ?? p?.defaultValue,
+              min: minVal ?? p?.min,
+              max: maxVal ?? p?.max,
+              category: val['group']?.toString() ?? p?.category ?? 'General',
+              description:
+                  val['description']?.toString() ?? p?.description ?? '',
+              warningMin: p?.warningMin,
+              warningMax: p?.warningMax,
+              step: stepVal,
+              visibleInUi: visible,
+              deprecated: dep,
+            ),
+          );
+        }
+      });
+      if (newParams.isNotEmpty) {
+        parameters.clear();
+        parameters.addAll(newParams);
+        AppLogger.info(
+          'CONFIG',
+          'SolverMetadataRegistry aggiornato con successo dal Solver Registry del backend.',
+        );
+      }
+    } catch (e, stack) {
+      AppLogger.error(
+        'CONFIG',
+        'Errore durante l\'aggiornamento di SolverMetadataRegistry dal registry: $e\n$stack',
+      );
+    }
+  }
+
+  static void updateFromMetadataList(List<Map<String, dynamic>> metadataList) {
+    try {
+      final List<SolverParameterMetadata> newParams = [];
+      for (final item in metadataList) {
+        final key = item['key']?.toString() ?? '';
+        if (key.isEmpty) continue;
+        final p = get(key);
+        final defVal = item['default_value'] ?? item['default'] ?? p?.defaultValue;
+        final minVal = item['min'] ?? p?.min;
+        final maxVal = item['max'] ?? p?.max;
+        final stepVal = (item['step'] as num?)?.toDouble() ?? p?.step ?? 1.0;
+        final visible = (item['visible_in_ui'] as bool?) ?? p?.visibleInUi ?? true;
+        final dep = (item['deprecated'] as bool?) ?? p?.deprecated ?? false;
+
+        newParams.add(
+          SolverParameterMetadata(
+            key: key,
+            name: item['label']?.toString() ?? item['name']?.toString() ?? p?.name ?? key,
+            defaultValue: defVal,
+            min: minVal,
+            max: maxVal,
+            category: item['group']?.toString() ?? item['category']?.toString() ?? p?.category ?? 'General',
+            description: item['description']?.toString() ?? p?.description ?? '',
+            warningMin: p?.warningMin,
+            warningMax: p?.warningMax,
+            step: stepVal,
+            visibleInUi: visible,
+            deprecated: dep,
+          ),
+        );
+      }
+      if (newParams.isNotEmpty) {
+        parameters.clear();
+        parameters.addAll(newParams);
+        AppLogger.info(
+          'CONFIG',
+          'SolverMetadataRegistry aggiornato con successo dai metadati del backend (${newParams.length} parametri).',
+        );
+      }
+    } catch (e, stack) {
+      AppLogger.error(
+        'CONFIG',
+        'Errore durante l\'aggiornamento di SolverMetadataRegistry dai metadati: $e\n$stack',
+      );
+    }
+  }
 
   static SolverParameterMetadata? get(String key) {
     try {
@@ -509,128 +797,90 @@ class SolverMetadataRegistry {
 }
 
 class SolverWeightsConfig {
-  final int version;
-  final int settingsVersion;
-  // Pesi
-  final int weightCompletionBonus;
-  final int weightStuckPenalty;
-  final int weightSpanPenalty;
-  final int weightTechStabilityBonus;
-  final int weightContinuityBonus;
-  final int weightFragmentationPenalty;
-  final int weightUnderfillPenalty;
-  final int weightConcentrationPenalty;
-  final int weightHourlyBase;
-  final int weightEarlyFinishFactor;
-  final int weightPriorityBoostFactor;
-  final int weightDelayPenalty;
-  final int weightParallelismBonus;
-  final int weightTravelMalus;
+  final Map<String, dynamic> _values;
 
-  // Soglie
-  final double thresholdSmallTaskLimit;
-  final double thresholdMediumTaskLimit;
-  final double thresholdCompletionThreshold;
-  final double splitThreshold;
+  static int currentVersion = 8; // Sincronizzato dinamicamente con il backend
 
-  // Motore
-  final int maxTimeInSeconds;
-  final double relativeGapLimit;
+  SolverWeightsConfig({Map<String, dynamic>? values}) : _values = {} {
+    // Carichiamo prima tutti i default definiti nel registro metadati
+    for (final param in SolverMetadataRegistry.parameters) {
+      _values[param.key] = param.defaultValue;
+    }
+    // Sovrascriviamo con i valori passati in input
+    bool fallbackUsed = false;
+    if (values != null) {
+      values.forEach((key, val) {
+        if (key == 'version' || key == 'settings_version') {
+          _values[key] = val;
+          return;
+        }
+        final meta = SolverMetadataRegistry.get(key);
+        if (meta == null) {
+          print("[SOLVER-TUNING-GUARDRAIL] missing_key=$key");
+          fallbackUsed = true;
+        } else if (meta.deprecated) {
+          print("[SOLVER-TUNING-GUARDRAIL] deprecated_ignored=$key");
+        } else {
+          _values[key] = val;
+        }
+      });
+    }
+    print("[SOLVER-TUNING-GUARDRAIL] fallback_used=$fallbackUsed");
+    print(
+      "[SOLVER-TUNING-GUARDRAIL] final_status=${fallbackUsed ? 'WARNING' : 'OK'}",
+    );
+    // Assicuriamo version e settings_version
+    _values['version'] = _values['version'] ?? currentVersion;
+    _values['settings_version'] = _values['settings_version'] ?? 1;
+  }
 
-  static const int currentVersion = 6; // Incrementata versione per sincronizzazione
+  factory SolverWeightsConfig.defaultConfig() => SolverWeightsConfig();
 
-  SolverWeightsConfig({
-    required this.version,
-    this.settingsVersion = 1,
-    this.weightCompletionBonus = 2000000,
-    this.weightStuckPenalty = -3000000,
-    this.weightSpanPenalty = -500,
-    this.weightTechStabilityBonus = 2000,
-    this.weightContinuityBonus = 1500,
-    this.weightFragmentationPenalty = -1500,
-    this.weightUnderfillPenalty = -1000,
-    this.weightConcentrationPenalty = 0,
-    this.weightHourlyBase = 500,
-    this.weightEarlyFinishFactor = 50,
-    this.weightPriorityBoostFactor = 50,
-    this.weightDelayPenalty = 2000,
-    this.weightParallelismBonus = 150,
-    this.weightTravelMalus = -20,
-    this.thresholdSmallTaskLimit = 48.0,
-    this.thresholdMediumTaskLimit = 60.0,
-    this.thresholdCompletionThreshold = 0.7,
-    this.splitThreshold = 120.0,
-    this.maxTimeInSeconds = 30,
-    this.relativeGapLimit = 0.05,
-  });
+  // Getter dinamico per qualsiasi chiave con fallback sui metadati
+  dynamic getValue(String key) {
+    if (_values.containsKey(key)) {
+      return _values[key];
+    }
+    final meta = SolverMetadataRegistry.get(key);
+    return meta?.defaultValue;
+  }
 
-  factory SolverWeightsConfig.defaultConfig() => SolverWeightsConfig(version: currentVersion);
+  dynamic operator [](String key) => getValue(key);
 
-  Map<String, dynamic> toJson() => {
-    'version': version,
-    'settings_version': settingsVersion,
-    'weight_completion_bonus': weightCompletionBonus,
-    'weight_stuck_penalty': weightStuckPenalty,
-    'weight_span_penalty': weightSpanPenalty,
-    'weight_tech_stability_bonus': weightTechStabilityBonus,
-    'weight_continuity_bonus': weightContinuityBonus,
-    'weight_fragmentation_penalty': weightFragmentationPenalty,
-    'weight_underfill_penalty': weightUnderfillPenalty,
-    'weight_concentration_penalty': weightConcentrationPenalty,
-    'weight_hourly_base': weightHourlyBase,
-    'weight_early_finish_factor': weightEarlyFinishFactor,
-    'weight_priority_boost_factor': weightPriorityBoostFactor,
-    'weight_delay_penalty': weightDelayPenalty,
-    'weight_parallelism_bonus': weightParallelismBonus,
-    'weight_travel_malus': weightTravelMalus,
-    'threshold_small_task_limit': thresholdSmallTaskLimit,
-    'threshold_medium_task_limit': thresholdMediumTaskLimit,
-    'threshold_completion_threshold': thresholdCompletionThreshold,
-    'split_threshold': splitThreshold,
-    'max_time_in_seconds': maxTimeInSeconds,
-    'relative_gap_limit': relativeGapLimit,
-  };
+  int get version => getValue('version') as int? ?? currentVersion;
+  int get settingsVersion => getValue('settings_version') as int? ?? 1;
+
+  // Getter tipizzati per i pesi attivi
+  int get weightMultiBlockPenalty =>
+      (getValue('weight_multi_block_penalty') as num?)?.toInt() ?? -15000;
+  int get weightWeekHomogeneityPenalty =>
+      (getValue('weight_week_homogeneity_penalty') as num?)?.toInt() ?? -800;
+  int get completionBonus =>
+      (getValue('completion_bonus') as num?)?.toInt() ?? 5000000;
+  int get hourlyBase => (getValue('hourly_base') as num?)?.toInt() ?? 500;
+  int get compactionPenalty =>
+      (getValue('compaction_penalty') as num?)?.toInt() ?? -2000;
+  int get weightPerfectFitBonus =>
+      (getValue('weightperfectfitbonus') as num?)?.toInt() ?? 1000;
+  int get weightDelayPenalty =>
+      (getValue('weight_delay_penalty') as num?)?.toInt() ?? -1000;
+
+  int get maxTimeInSeconds =>
+      (getValue('max_time_in_seconds') as num?)?.toInt() ?? 60;
+  double get relativeGapLimit =>
+      (getValue('relative_gap_limit') as num?)?.toDouble() ?? 0.005;
+
+  Map<String, dynamic> toJson() => Map<String, dynamic>.from(_values);
+
+  SolverWeightsConfig copyWith({Map<String, dynamic>? newValues}) {
+    final merged = Map<String, dynamic>.from(_values);
+    if (newValues != null) {
+      merged.addAll(newValues);
+    }
+    return SolverWeightsConfig(values: merged);
+  }
 
   factory SolverWeightsConfig.fromJson(Map<String, dynamic> json) {
-    return SolverWeightsConfig(
-      version: json['version'] as int? ?? currentVersion,
-      settingsVersion: json['settings_version'] as int? ?? 1,
-      weightCompletionBonus: (json['weight_completion_bonus'] as num?)?.toInt() ?? 2000000,
-      weightStuckPenalty: (json['weight_stuck_penalty'] as num?)?.toInt() ?? -3000000,
-      weightSpanPenalty: (json['weight_span_penalty'] as num?)?.toInt() ?? -500,
-      weightTechStabilityBonus: (json['weight_tech_stability_bonus'] as num?)?.toInt() ?? 2000,
-      weightContinuityBonus: (json['weight_continuity_bonus'] as num?)?.toInt() ?? 1500,
-      weightFragmentationPenalty: (json['weight_fragmentation_penalty'] as num?)?.toInt() ?? -1500,
-      weightUnderfillPenalty: (json['weight_underfill_penalty'] as num?)?.toInt() ?? -1000,
-      weightConcentrationPenalty: (json['weight_concentration_penalty'] as num?)?.toInt() ?? 0,
-      weightHourlyBase: (json['weight_hourly_base'] as num?)?.toInt() ?? 500,
-      weightEarlyFinishFactor: (json['weight_early_finish_factor'] as num?)?.toInt() ?? 50,
-      weightPriorityBoostFactor: (json['weight_priority_boost_factor'] as num?)?.toInt() ?? 50,
-      weightDelayPenalty: (json['weight_delay_penalty'] as num?)?.toInt() ?? 2000,
-      weightParallelismBonus: (json['weight_parallelism_bonus'] as num?)?.toInt() ?? 150,
-      weightTravelMalus: (json['weight_travel_malus'] as num?)?.toInt() ?? -20,
-      thresholdSmallTaskLimit: (json['threshold_small_task_limit'] as num?)?.toDouble() ?? 48.0,
-      thresholdMediumTaskLimit: (json['threshold_medium_task_limit'] as num?)?.toDouble() ?? 60.0,
-      thresholdCompletionThreshold: (json['threshold_completion_threshold'] as num?)?.toDouble() ?? 0.7,
-      splitThreshold: (json['split_threshold'] as num?)?.toDouble() ?? 120.0,
-      maxTimeInSeconds: (json['max_time_in_seconds'] as num?)?.toInt() ?? 30,
-      relativeGapLimit: (json['relative_gap_limit'] as num?)?.toDouble() ?? 0.05,
-    );
+    return SolverWeightsConfig(values: json);
   }
-}
-
-/// Rappresenta un'azione di drop validata e pronta per l'elaborazione.
-class PendingDropAction {
-  final String taskId;
-  final DateTime fromDate;
-  final DateTime targetDate;
-
-  PendingDropAction({
-    required this.taskId,
-    required this.fromDate,
-    required this.targetDate,
-  });
-
-  @override
-  String toString() => 'PendingDropAction(taskId: $taskId, fromDate: $fromDate, targetDate: $targetDate)';
 }

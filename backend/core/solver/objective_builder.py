@@ -1,304 +1,407 @@
 import datetime
-import logging
-import traceback
-from typing import List, Tuple, Optional
 from ortools.sat.python import cp_model
 from core.logger import get_logger
 from core.solver.context import SolverContext
-from models import TaskInput
+import calendar
+
+
+from models import SOLVER_SETTINGS_REGISTRY
 
 logger = get_logger('OBJECTIVE')
 
-_SOFT_PIN_PENALTY = -3000
-_STUCK_PENALTY_MULTIPLIER = 0.8
-_UNDERFILL_SOFT_PENALTY = -1000
-_UNDERFILL_HARD_PENALTY = -10000
-
 class ObjectiveBuilder:
     """
-    Costruisce la funzione obiettivo gerarchica (Tier 1-5).
+    ObjectiveBuilder con 5 pilastri configurabili da settings:
+      1. COMPLETION_BONUS & COMPACTION_PENALTY
+      2. MULTI_BLOCK_PENALTY (LUT cubica precalcolata in ModelBuilder)
+      3. HOURLY_BASE (Saturazione ore lavorate)
+      4. WEEK_HOMOGENEITY_PENALTY & SECOND_MONTH_HOMOGENEITY_PENALTY
+      5. WEIGHT_DELAY_PENALTY (Penalità ritardo pesata)
     """
     def __init__(self, ctx: SolverContext):
         self.ctx = ctx
+        s = ctx.request.settings
+        from models import SolverConstantsRegistry
+        constants = SolverConstantsRegistry()
+        self.SCALE_FACTOR = constants.SCALE_FACTOR
+        
+        def get_setting_val(obj, key, default):
+            if isinstance(obj, dict):
+                if key in obj:
+                    return obj[key]
+                alt = "weight_perfect_fit_bonus" if key == "weightperfectfitbonus" else ("weightperfectfitbonus" if key == "weight_perfect_fit_bonus" else key)
+                return obj.get(alt, default)
+            val = getattr(obj, key, None)
+            if val is None and key == "weightperfectfitbonus":
+                val = getattr(obj, "weight_perfect_fit_bonus", None)
+            elif val is None and key == "weight_perfect_fit_bonus":
+                val = getattr(obj, "weightperfectfitbonus", None)
+            return val if val is not None else default
+
         self.weights = {
-            "COMPLETION_BONUS": ctx.request.settings.weight_completion_bonus,
-            "STUCK_PENALTY": ctx.request.settings.weight_stuck_penalty,
-            "SPAN_PENALTY": ctx.request.settings.weight_span_penalty,
-            "TECH_STABILITY_BONUS": ctx.request.settings.weight_tech_stability_bonus,
-            "HOURLY_BASE": ctx.request.settings.weight_hourly_base,
-            "EARLY_FINISH_FACTOR": ctx.request.settings.weight_early_finish_factor,
-            "PRIORITY_BOOST_FACTOR": ctx.request.settings.weight_priority_boost_factor,
-            "DELAY_PENALTY": ctx.request.settings.weight_delay_penalty,
-            "PARALLELISM_BONUS": ctx.request.settings.weight_parallelism_bonus,
-            "TRAVEL_MALUS": ctx.request.settings.weight_travel_malus,
-            "CONTINUITY_BONUS": ctx.request.settings.weight_continuity_bonus,
-            "FRAGMENTATION_PENALTY": ctx.request.settings.weight_fragmentation_penalty,
-            "UNDERFILL_PENALTY": ctx.request.settings.weight_underfill_penalty
+            "COMPLETION_BONUS":          self.scale_weight(get_setting_val(s, 'completion_bonus',           SOLVER_SETTINGS_REGISTRY['completion_bonus']['default'])),
+            "HOURLY_BASE":               self.scale_weight(get_setting_val(s, 'hourly_base',                SOLVER_SETTINGS_REGISTRY['hourly_base']['default'])),
+            "COMPACTION_PENALTY":        self.scale_weight(get_setting_val(s, 'compaction_penalty',         SOLVER_SETTINGS_REGISTRY['compaction_penalty']['default'])),
+            "WEEK_HOMOGENEITY_PENALTY":  self.scale_weight(get_setting_val(s, 'weight_week_homogeneity_penalty', SOLVER_SETTINGS_REGISTRY['weight_week_homogeneity_penalty']['default'])),
+            "WEIGHT_DELAY_PENALTY":      self.scale_weight(get_setting_val(s, 'weight_delay_penalty',       SOLVER_SETTINGS_REGISTRY['weight_delay_penalty']['default'])),
+            "PERFECT_FIT_BONUS":         self.scale_weight(get_setting_val(s, 'weightperfectfitbonus',      SOLVER_SETTINGS_REGISTRY['weightperfectfitbonus']['default'])),
         }
+        
+        # Recupero mappa penalty_factors da settings (se non fornita usa fallback)
+        pf = getattr(s, 'penalty_factors', None) or {}
+        base_penalty_factor = pf.get("base_penalty_factor", 1.0)
+        time_delay_multiplier = pf.get("time_delay_multiplier", constants.DELAY_PENALTY_DIVISOR)
+        
+        # Tracciamento nei metadati della risposta API/contesto
+        self.ctx.applied_penalty_factors = {
+            "base_penalty_factor": base_penalty_factor,
+            "time_delay_multiplier": time_delay_multiplier
+        }
+        
+        # Calibrazione dei pesi tramite SolverConstantsRegistry e penalty_factors
+        self.weights["COMPLETION_BONUS"] = int(self.weights["COMPLETION_BONUS"] * constants.COMPLETION_BONUS_MULTIPLIER * base_penalty_factor)
+        self.weights["HOURLY_BASE"] = int(self.weights["HOURLY_BASE"] * constants.HOURLY_BASE_MULTIPLIER * base_penalty_factor)
+        
+        # Riduzione soft della penalità di ritardo basata su time_delay_multiplier
+        if self.weights["WEIGHT_DELAY_PENALTY"] < 0:
+            divisor = time_delay_multiplier if time_delay_multiplier > 0 else 1.0
+            reduced_delay = int((self.weights["WEIGHT_DELAY_PENALTY"] * base_penalty_factor) / divisor)
+            self.weights["WEIGHT_DELAY_PENALTY"] = reduced_delay if reduced_delay != 0 else -1
+            
+        # Riduzione della penalità di compattamento
+        if self.weights["COMPACTION_PENALTY"] < 0:
+            reduced_comp = int((self.weights["COMPACTION_PENALTY"] * base_penalty_factor) / constants.COMPACTION_PENALTY_DIVISOR)
+            self.weights["COMPACTION_PENALTY"] = reduced_comp if reduced_comp != 0 else -1
+            
+        self._check_guardrails()
+    
+    def scale_weight(self, val: float) -> int:
+        if val == 0:
+            return 0
+        scaled = int(val / self.SCALE_FACTOR)
+        if scaled == 0:
+            return 1 if val > 0 else -1
+        return scaled
+
+    def _check_guardrails(self):
+        if self.weights.get("PERFECT_FIT_BONUS", 0) > 0:
+            logger.info("[OBJECTIVEPERFECTFITBONUSENABLED] Perfect fit bonus is active with weight: %d", self.weights["PERFECT_FIT_BONUS"])
+        
+        # Guardrail pesi
+        assert self.weights["WEIGHT_DELAY_PENALTY"] <= 0, "La penalità di ritardo deve essere negativa o zero."
+        max_possible_delay_cost = 30 * 4 * abs(self.weights["WEIGHT_DELAY_PENALTY"])
+        min_completion_value = 4 * self.weights["COMPLETION_BONUS"]
+        if max_possible_delay_cost >= min_completion_value:
+            logger.warning("[OBJECTIVE_WEIGHT_GUARDRAIL] La penalità di ritardo è troppo elevata e potrebbe dominare il bonus di completamento.")
+        else:
+            logger.info("[OBJECTIVE_WEIGHT_GUARDRAIL_OK] Rapporto pesi completamento/ritardo sicuro.")
 
     def build(self):
-        """Assembla la funzione obiettivo."""
-        objective_terms = []
-        is_completed_vars = list(self.ctx.is_completed.values())
+        # In build(self), prima del loop principale
+        start_date = self.ctx.start_date
+        first_month_days = calendar.monthrange(start_date.year, start_date.month)[1]
+        # 'first_month_days' è il numero di giorni nel primo mese. 
+        # Assumendo che i giorni siano 0-indexed in workable_days, 
+        # la soglia è semplicemente il numero di giorni del primo mese.
+        bias = self.ctx.request.settings.front_loading_bias
+
+        multi_block_penalty_raw = getattr(self.ctx.request.settings, 'weight_multi_block_penalty', SOLVER_SETTINGS_REGISTRY['weight_multi_block_penalty']['default'])
         
-        logger.debug(f"[SOLVER] Building Objective with Weights: {self.weights}")
-        
-        self._add_tier_1_completion(objective_terms)
-        self._add_tier_2_deadlines_and_pins(objective_terms)
-        self._add_tier_3_quality(objective_terms)
-        self._add_tier_4_logistics(objective_terms)
-        self._add_tier_5_underfill(objective_terms)
-        
-        # Hints e Strategia
-        self._apply_search_hints()
-        self.ctx.model.AddDecisionStrategy(is_completed_vars, cp_model.CHOOSE_FIRST, cp_model.SELECT_MAX_VALUE)
-        
-        self.ctx.model.Maximize(cp_model.LinearExpr.Sum(objective_terms))
+        print("\n" + "═"*60)
+        print(" 🎯 CONFIGURAZIONE FUNZIONE OBIETTIVO (Raw vs Scaled)")
+        print("═"*60)
+        print(f"  - COMPLETION_BONUS:         Raw: {self.weights['COMPLETION_BONUS']*1000.0:10.0f} | Scaled: {self.weights['COMPLETION_BONUS']:10d}")
+        print(f"  - MULTI_BLOCK_PENALTY:      Raw: {multi_block_penalty_raw:10.0f} | Scaled: {self.scale_weight(multi_block_penalty_raw):10d}")
+        print(f"  - HOURLY_BASE:              Raw: {self.weights['HOURLY_BASE']*1000.0:10.0f} | Scaled: {self.weights['HOURLY_BASE']:10d}")
+        print(f"  - WEEK_HOMOGENEITY_PENALTY:  Raw: {self.weights['WEEK_HOMOGENEITY_PENALTY']*1000.0:10.0f} | Scaled: {self.weights['WEEK_HOMOGENEITY_PENALTY']:10d}")
+        print(f"  - WEIGHT_DELAY_PENALTY:      Raw: {self.weights['WEIGHT_DELAY_PENALTY']*1000.0:10.0f} | Scaled: {self.weights['WEIGHT_DELAY_PENALTY']:10d}")
+        print(f"  - PERFECT_FIT_BONUS:         Raw: {self.weights['PERFECT_FIT_BONUS']*1000.0:10.0f} | Scaled: {self.weights['PERFECT_FIT_BONUS']:10d}")
+        print(f"  - COMPACTION_PENALTY:       Raw: {self.weights['COMPACTION_PENALTY']*1000.0:10.0f} | Scaled: {self.weights['COMPACTION_PENALTY']:10d}")
+        print(f"  - Front Loading Bias:       {bias:.2f}x")
+        print("═"*60 + "\n", flush=True)
 
-    def _add_tier_1_completion(self, terms):
+        logger.info(
+            "[OBJECTIVE] Costruzione completata con i seguenti pesi:\n"
+            f"  - COMPLETION_BONUS:         {self.weights['COMPLETION_BONUS']}\n"
+            f"  - COMPACTION_PENALTY:       {self.weights['COMPACTION_PENALTY']}\n"
+            f"  - MULTI_BLOCK_PENALTY:      {self.scale_weight(multi_block_penalty_raw)}\n"
+            f"  - HOURLY_BASE:              {self.weights['HOURLY_BASE']}\n"
+            f"  - WEEK_HOMOGENEITY_PENALTY: {self.weights['WEEK_HOMOGENEITY_PENALTY']}\n"
+            f"  - WEIGHT_DELAY_PENALTY:     {self.weights['WEIGHT_DELAY_PENALTY']}"
+        )
+
+        terms = []
+        self.ctx.objective_terms = {
+            "obj_completion": [],
+            "obj_compaction": [],
+            "obj_delay": [],
+            "obj_perfect_fit": [],
+            "obj_preferred_start": [],
+            "obj_multiblock": [],
+            "obj_hourly_base": [],
+            "obj_homogeneity_w": [],
+            "obj_homogeneity_sm": [],
+            "obj_split_gap": []
+        }
+
+        # 1. COMPLETION_BONUS & COMPACTION
+        # ─────────────────────────────────────────────
+        h_max = self.ctx.request.settings.H_max
         for t_idx, task in enumerate(self.ctx.request.tasks):
-            bonus = self.weights["COMPLETION_BONUS"]
-            self.ctx.business_kpis["n_comp"].append(self.ctx.is_completed[t_idx])
-            terms.append(self.ctx.is_completed[t_idx] * bonus)
-            self.ctx.obj_components["comp"].append((self.ctx.is_completed[t_idx], bonus))
-            
-            if t_idx in self.ctx.stuck_penalties:
-                stuck_var = self.ctx.stuck_penalties[t_idx]
-                penalty = self.weights["STUCK_PENALTY"]
-                terms.append(stuck_var * penalty)
-                self.ctx.obj_components["stuck"].append((stuck_var, penalty))
-                self.ctx.business_kpis["n_stuck"].append(stuck_var)
-            
-            if f'snf_{t_idx}' in self.ctx.stuck_penalties:
-                snf_var = self.ctx.stuck_penalties[f'snf_{t_idx}']
-                penalty = int(self.weights["STUCK_PENALTY"] * _STUCK_PENALTY_MULTIPLIER)
-                terms.append(snf_var * penalty)
-                self.ctx.obj_components["snf"].append((snf_var, penalty))
-                self.ctx.business_kpis["n_snf"].append(snf_var)
+            is_completed = self.ctx.is_completed[t_idx]
 
-    def _add_tier_2_deadlines_and_pins(self, terms):
-        for t_idx, task in enumerate(self.ctx.request.tasks):
-            # Soft Pin
-            if task.preferredStartDate and not task.IsFixed:
-                pref_day = (task.preferredStartDate - self.ctx.start_date.date()).days
-                if 0 <= pref_day < self.ctx.horizon_days:
-                    penalty_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)]
-                                    for tech_idx in range(self.ctx.request.settings.N_max)
-                                    for d in range(self.ctx.fence_day_index, pref_day)
-                                    if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
-                    if penalty_vars:
-                        weight = _SOFT_PIN_PENALTY
-                        terms.append(cp_model.LinearExpr.Sum(penalty_vars) * weight)
-                        self.ctx.obj_components["pin"].append((cp_model.LinearExpr.Sum(penalty_vars), weight))
-
-            # Deadlines & Priority
-            due_day = self._get_due_day_offset(task)
-            priority_boost = task.Local_Priority_Boost or 0.0
+            # Risoluzione del vettore dei tecnici (identica a ModelBuilder per SSOT)
+            if task.custom_vector is not None:
+                valid_vector = [x for x in task.custom_vector if x > 0]
+                vector = valid_vector if valid_vector else [1]
+            else:
+                profile = self.ctx.task_profiles_v2[task.ID_Task]
+                cap = task.get_cap_tecnici(h_max)
+                if cap <= 0:
+                    cap = 1
+                vector = [cap] * profile.days_pieni
+                if profile.has_residuo:
+                    vector.append(profile.tecnici_residuo)
             
-            h_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)]
-                      for tech_idx in range(self.ctx.request.settings.N_max)
-                      for d in range(self.ctx.horizon_days)
-                      if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
+            task_size = sum(vector)
+            bonus_con_taglia = self.weights["COMPLETION_BONUS"] * task_size
             
-            if h_vars:
-                # Priority
-                prio_w = int(priority_boost * self.weights["PRIORITY_BOOST_FACTOR"])
-                if prio_w != 0:
-                    terms.append(cp_model.LinearExpr.Sum(h_vars) * prio_w)
-                    for v in h_vars: self.ctx.obj_components["comp"].append((v, prio_w))
+            terms.append(is_completed * bonus_con_taglia)
+            self.ctx.objective_terms["obj_completion"].append(is_completed * bonus_con_taglia)
+            
+            end_cal = self.ctx.end_cal_vars.get(t_idx)
+            if end_cal is not None:
+                terms.append(end_cal * self.weights["COMPACTION_PENALTY"])
+                self.ctx.objective_terms["obj_compaction"].append(end_cal * self.weights["COMPACTION_PENALTY"])
                 
-                # Delay
-                if due_day is not None:
-                    delay_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)]
-                                  for tech_idx in range(self.ctx.request.settings.N_max)
-                                  for d in range(due_day + 1, self.ctx.horizon_days)
-                                  if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
-                    if delay_vars:
-                        weight = -self.weights["DELAY_PENALTY"]
-                        terms.append(cp_model.LinearExpr.Sum(delay_vars) * weight)
-                        for v in delay_vars:
-                            self.ctx.obj_components["delay"].append((v, weight))
-                            self.ctx.business_kpis["h_delay"].append(v)
+                # Penalità lineare di ritardo pesata per taglia cantiere
+                if task.due_cal_idx is not None:
+                    delay_var = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'delay_{t_idx}')
+                    self.ctx.model.Add(delay_var >= end_cal - task.due_cal_idx)
+                    self.ctx.model.Add(delay_var >= 0)
+                    
+                    size_weight = task.size_weight_j if task.size_weight_j is not None else float(task_size)
+                    applied_weight = int(size_weight * self.weights["WEIGHT_DELAY_PENALTY"])
+                    
+                    logger.debug(
+                        f"[WEIGHTED-DELAY] task={task.ID_Task} delayVar=delay_{t_idx} "
+                        f"sizeWeight={size_weight} appliedWeight={applied_weight}"
+                    )
+                    terms.append(delay_var * applied_weight)
+                    self.ctx.objective_terms["obj_delay"].append(delay_var * applied_weight)
 
-            # Early Finish
-            for d in range(self.ctx.horizon_days):
-                early_w = (self.ctx.horizon_days - d) * self.weights["EARLY_FINISH_FACTOR"]
-                day_h_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)]
-                              for tech_idx in range(self.ctx.request.settings.N_max)
-                              if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
-                if day_h_vars:
-                    terms.append(cp_model.LinearExpr.Sum(day_h_vars) * early_w)
-                    for v in day_h_vars: self.ctx.obj_components["early"].append((v, early_w))
-
-    def _add_tier_3_quality(self, terms):
-        for t_idx, task in enumerate(self.ctx.request.tasks):
-            # Continuità
-            cont_vars = []
-            for i in range(1, len(self.ctx.business_days)):
-                d_prev, d_curr = self.ctx.business_days[i-1], self.ctx.business_days[i]
-                if (t_idx, d_prev) in self.ctx.task_working_on_day and (t_idx, d_curr) in self.ctx.task_working_on_day:
-                    active = self.ctx.model.NewBoolVar(f'cont_{t_idx}_{d_curr}')
-                    self.ctx.model.AddMinEquality(active, [self.ctx.task_working_on_day[(t_idx, d_prev)], self.ctx.task_working_on_day[(t_idx, d_curr)]])
-                    cont_vars.append(active)
-            if cont_vars:
-                weight = self.weights["CONTINUITY_BONUS"]
-                terms.append(cp_model.LinearExpr.Sum(cont_vars) * weight)
-                for v in cont_vars: self.ctx.obj_components["cont"].append((v, weight))
-
-            # Stabilità
-            stab_vars = []
-            for tech_idx in range(self.ctx.request.settings.N_max):
-                for i in range(1, len(self.ctx.business_days)):
-                    d_prev, d_curr = self.ctx.business_days[i-1], self.ctx.business_days[i]
-                    if (t_idx, tech_idx, d_prev) in self.ctx.tech_task_assigned and (t_idx, tech_idx, d_curr) in self.ctx.tech_task_assigned:
-                        stab = self.ctx.model.NewBoolVar(f'stab_{t_idx}_{tech_idx}_{d_curr}')
-                        self.ctx.model.AddMinEquality(stab, [self.ctx.tech_task_assigned[(t_idx, tech_idx, d_prev)], self.ctx.tech_task_assigned[(t_idx, tech_idx, d_curr)]])
-                        stab_vars.append(stab)
-            if stab_vars:
-                weight = self.weights["TECH_STABILITY_BONUS"]
-                terms.append(cp_model.LinearExpr.Sum(stab_vars) * weight)
-                for v in stab_vars: self.ctx.obj_components["stab"].append((v, weight))
-
-            # Span
-            is_started = self.ctx.task_is_started[t_idx]
-            start_day = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'start_{t_idx}')
-            end_day = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'end_{t_idx}')
-            for d in range(self.ctx.horizon_days):
-                if (t_idx, d) in self.ctx.task_working_on_day:
-                    v = self.ctx.task_working_on_day[(t_idx, d)]
-                    self.ctx.model.Add(start_day <= d).OnlyEnforceIf(v)
-                    self.ctx.model.Add(end_day >= d).OnlyEnforceIf(v)
-            span = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'span_{t_idx}')
-            self.ctx.model.Add(span == end_day - start_day).OnlyEnforceIf(is_started)
-            self.ctx.model.Add(span == 0).OnlyEnforceIf(is_started.Not())
-            weight = self.weights["SPAN_PENALTY"]
-            terms.append(span * weight)
-            self.ctx.obj_components["span"].append((span, weight))
-
-    def _add_tier_4_logistics(self, terms):
-        for t_idx, task in enumerate(self.ctx.request.tasks):
-            h_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)]
-                      for tech_idx in range(self.ctx.request.settings.N_max)
-                      for d in range(self.ctx.horizon_days)
-                      if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
-            if h_vars:
-                weight = self.weights["HOURLY_BASE"]
-                terms.append(cp_model.LinearExpr.Sum(h_vars) * weight)
-                for v in h_vars: self.ctx.obj_components["base"].append((v, weight))
-            
-            on_vars = [self.ctx.tech_task_assigned[(t_idx, tech_idx, d)]
-                       for tech_idx in range(self.ctx.request.settings.N_max)
-                       for d in range(self.ctx.horizon_days)
-                       if (t_idx, tech_idx, d) in self.ctx.tech_task_assigned]
-            if on_vars:
-                # Parallelism
-                weight = self.weights["PARALLELISM_BONUS"]
-                terms.append(cp_model.LinearExpr.Sum(on_vars) * weight)
-                for v in on_vars: self.ctx.obj_components["parallel"].append((v, weight))
-                # Travel Malus
-                travel_h_scaled = int((task.Travel_Time or 0) * self.ctx.scale)
-                if travel_h_scaled > 0 and self.ctx.request.settings.allow_multiple_tasks_per_day:
-                    weight = self.weights["TRAVEL_MALUS"]
-                    terms.append(cp_model.LinearExpr.Sum(on_vars) * (travel_h_scaled * weight))
-                    for v in on_vars: self.ctx.obj_components["travel"].append((v, travel_h_scaled * weight))
-
-            # Frammentazione
-            active_vars = [self.ctx.task_working_on_day[(t_idx, d)]
-                           for d in range(self.ctx.horizon_days)
-                           if (t_idx, d) in self.ctx.task_working_on_day]
-            if active_vars:
-                num_days = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'ndays_{t_idx}')
-                self.ctx.model.Add(num_days == cp_model.LinearExpr.Sum(active_vars))
-                weight = self.weights["FRAGMENTATION_PENALTY"]
-                terms.append(num_days * weight)
-                self.ctx.obj_components["frag"].append((num_days, weight))
-                is_frag = self.ctx.model.NewBoolVar(f'is_frag_{t_idx}')
-                self.ctx.model.Add(num_days >= 4).OnlyEnforceIf(is_frag)
-                self.ctx.model.Add(num_days <= 3).OnlyEnforceIf(is_frag.Not())
-                self.ctx.business_kpis["n_frag"].append(is_frag)
-
-    def _add_tier_5_underfill(self, terms):
-        # 1. Definizione Terminal Days
-        for t_idx in range(len(self.ctx.request.tasks)):
-            for d in range(self.ctx.horizon_days):
-                is_term = self.ctx.model.NewBoolVar(f'is_term_{t_idx}_{d}')
-                if (t_idx, d) in self.ctx.task_working_on_day:
-                    future = [self.ctx.task_working_on_day[(t_idx, d_prime)] for d_prime in range(d + 1, self.ctx.horizon_days) if (t_idx, d_prime) in self.ctx.task_working_on_day]
-                    if not future: self.ctx.model.Add(is_term == self.ctx.task_working_on_day[(t_idx, d)])
-                    else:
-                        has_f = self.ctx.model.NewBoolVar(f'hf_{t_idx}_{d}')
-                        self.ctx.model.AddMaxEquality(has_f, future)
-                        self.ctx.model.AddMinEquality(is_term, [self.ctx.task_working_on_day[(t_idx, d)], has_f.Not()])
-                else: self.ctx.model.Add(is_term == 0)
-                self.ctx.is_terminal_day[(t_idx, d)] = is_term
-
-        # 2. Calcolo Underfill
-        h_max_scaled = int(self.ctx.request.settings.H_max * self.ctx.scale)
-        n_max = self.ctx.request.settings.N_max
-        all_term, all_nonterm = [], []
-        for d in range(self.ctx.horizon_days):
-            date_obj = self.ctx.start_date + datetime.timedelta(days=d)
-            _, day_h_limit = self.ctx.get_daily_limits(date_obj, h_max_scaled, n_max)
-            if day_h_limit == 0: continue
-            for tech_idx in range(n_max):
-                active_vars = [self.ctx.tech_task_assigned[(t_idx, tech_idx, d)] for t_idx in range(len(self.ctx.request.tasks)) if (t_idx, tech_idx, d) in self.ctx.tech_task_assigned]
-                if not active_vars: continue
-                is_active = self.ctx.model.NewBoolVar(f'tech_act_{tech_idx}_{d}')
-                self.ctx.model.AddMaxEquality(is_active, active_vars)
-                h_vars = [self.ctx.tech_task_hours[(t_idx, tech_idx, d)] for t_idx in range(len(self.ctx.request.tasks)) if (t_idx, tech_idx, d) in self.ctx.tech_task_hours]
-                total_h = cp_model.LinearExpr.Sum(h_vars) if h_vars else 0
-                underfill = self.ctx.model.NewIntVar(0, int(day_h_limit), f'under_{tech_idx}_{d}')
-                self.ctx.model.Add(underfill == day_h_limit - total_h).OnlyEnforceIf(is_active)
-                self.ctx.model.Add(underfill == 0).OnlyEnforceIf(is_active.Not())
-                self.ctx.underfill_vars[(tech_idx, d)] = underfill
+            # --- Perfect Fit Bonus ---
+            if self.weights["PERFECT_FIT_BONUS"] > 0:
+                D = self.ctx.task_durations.get(t_idx, 0)
+                perfect_fit_bool = self.ctx.model.NewBoolVar(f'perfect_fit_{t_idx}')
                 
-                term_tasks = []
-                for t_idx in range(len(self.ctx.request.tasks)):
-                    if (t_idx, tech_idx, d) in self.ctx.tech_task_assigned:
-                        v = self.ctx.model.NewBoolVar(f'ta_{t_idx}_{tech_idx}_{d}')
-                        self.ctx.model.AddMinEquality(v, [self.ctx.tech_task_assigned[(t_idx, tech_idx, d)], self.ctx.is_terminal_day[(t_idx, d)]])
-                        term_tasks.append(v)
-                has_term = self.ctx.model.NewBoolVar(f'ht_{tech_idx}_{d}')
-                if term_tasks: self.ctx.model.AddMaxEquality(has_term, term_tasks)
-                else: self.ctx.model.Add(has_term == 0)
-                self.ctx.has_terminal_task_vars[(tech_idx, d)] = has_term
+                if D > 0:
+                    start_cal = self.ctx.start_cal_vars[t_idx]
+                    end_cal = self.ctx.end_cal_vars[t_idx]
+                    
+                    span_cal = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'span_cal_{t_idx}')
+                    self.ctx.model.Add(span_cal == end_cal - start_cal)
+                    
+                    is_exact_duration = self.ctx.model.NewBoolVar(f'is_exact_{t_idx}')
+                    self.ctx.model.Add(span_cal == D).OnlyEnforceIf(is_exact_duration)
+                    self.ctx.model.Add(span_cal != D).OnlyEnforceIf(is_exact_duration.Not())
+
+                    self.ctx.model.Add(perfect_fit_bool == 1).OnlyEnforceIf([is_completed, is_exact_duration])
+                    self.ctx.model.Add(perfect_fit_bool == 0).OnlyEnforceIf(is_completed.Not())
+                    self.ctx.model.Add(perfect_fit_bool == 0).OnlyEnforceIf(is_exact_duration.Not())
+                else:
+                    self.ctx.model.Add(perfect_fit_bool == is_completed)
                 
-                tu = self.ctx.model.NewIntVar(0, int(day_h_limit), f'tu_{tech_idx}_{d}')
-                ntu = self.ctx.model.NewIntVar(0, int(day_h_limit), f'ntu_{tech_idx}_{d}')
-                self.ctx.model.Add(tu == underfill).OnlyEnforceIf(has_term)
-                self.ctx.model.Add(tu == 0).OnlyEnforceIf(has_term.Not())
-                self.ctx.model.Add(ntu == underfill).OnlyEnforceIf(has_term.Not())
-                self.ctx.model.Add(ntu == 0).OnlyEnforceIf(has_term)
-                self.ctx.terminal_underfill_vars[(tech_idx, d)] = tu
-                self.ctx.nonterminal_underfill_vars[(tech_idx, d)] = ntu
-                all_term.append(tu); all_nonterm.append(ntu)
+                terms.append(perfect_fit_bool * self.weights["PERFECT_FIT_BONUS"])
+                self.ctx.objective_terms["obj_perfect_fit"].append(perfect_fit_bool * self.weights["PERFECT_FIT_BONUS"])
+                self.ctx.perfect_fit_vars[t_idx] = perfect_fit_bool
+                logger.debug("[OBJECTIVEPERFECTFITCHECK] task=%s eligible=1", task.ID_Task)
+            else:
+                logger.debug("[OBJECTIVEPERFECTFITCHECK] task=%s eligible=0", task.ID_Task)
+
+            # --- Preferred Start Date Penalty (Soft constraint when IsFixed is false) ---
+            start_cal = self.ctx.start_cal_vars.get(t_idx)
+            if not task.IsFixed and task.fixed_cal_idx is not None and start_cal is not None:
+                deviation = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'pref_start_dev_{t_idx}')
+                self.ctx.model.Add(deviation >= start_cal - task.fixed_cal_idx).OnlyEnforceIf(is_completed)
+                self.ctx.model.Add(deviation >= task.fixed_cal_idx - start_cal).OnlyEnforceIf(is_completed)
+                self.ctx.model.Add(deviation == 0).OnlyEnforceIf(is_completed.Not())
                 
-                is_u = self.ctx.model.NewBoolVar(f'iu_{tech_idx}_{d}')
-                self.ctx.model.Add(underfill >= 2 * self.ctx.scale + 1).OnlyEnforceIf(is_u)
-                self.ctx.model.Add(underfill <= 2 * self.ctx.scale).OnlyEnforceIf(is_u.Not())
-                self.ctx.business_kpis["n_under"].append(is_u)
+                pref_start_penalty = -self.scale_weight(getattr(self.ctx.request.settings, 'time_penalty_weight', SOLVER_SETTINGS_REGISTRY['time_penalty_weight']['default']))
+                terms.append(deviation * pref_start_penalty)
+                self.ctx.objective_terms["obj_preferred_start"].append(deviation * pref_start_penalty)
 
-        w_term, w_nonterm = _UNDERFILL_SOFT_PENALTY, _UNDERFILL_HARD_PENALTY
-        if all_term:
-            terms.append(cp_model.LinearExpr.Sum(all_term) * w_term)
-            for v in all_term: self.ctx.obj_components["under_term"].append((v, w_term))
-        if all_nonterm:
-            terms.append(cp_model.LinearExpr.Sum(all_nonterm) * w_nonterm)
-            for v in all_nonterm: self.ctx.obj_components["under_nonterm"].append((v, w_nonterm))
+        # ─────────────────────────────────────────────
+        # 2. MULTI_BLOCK_PENALTY
+        # ─────────────────────────────────────────────
+        for t_idx, bp_var in self.ctx.block_penalty_vars.items():
+            if not isinstance(bp_var, int):
+                terms.append(bp_var)
+                self.ctx.objective_terms["obj_multiblock"].append(bp_var)
 
-    def _apply_search_hints(self):
-        for t_idx, task in enumerate(self.ctx.request.tasks):
-            due_day = self._get_due_day_offset(task)
-            if due_day is not None:
-                self.ctx.model.AddHint(self.ctx.is_completed[t_idx], 1)
-                for d in range(min(due_day + 1, self.ctx.horizon_days)):
-                    if (t_idx, d) in self.ctx.task_working_on_day:
-                        self.ctx.model.AddHint(self.ctx.task_working_on_day[(t_idx, d)], 1)
+        # ─────────────────────────────────────────────
+        # 3. HOURLY_BASE (Saturazione)
+        # ─────────────────────────────────────────────
+        hourly_base_weight = self.weights["HOURLY_BASE"]
+        for (t_idx, d), hrs_var in self.ctx.task_daily_hours.items():
+            if not isinstance(hrs_var, int):
+                is_in_first_month = (d < first_month_days)
+                multiplier = bias if is_in_first_month else 1.0
+                terms.append(hrs_var * int(hourly_base_weight * multiplier))
+                self.ctx.objective_terms["obj_hourly_base"].append(hrs_var * int(hourly_base_weight * multiplier))
 
-    def _get_due_day_offset(self, task: TaskInput) -> Optional[int]:
-        if task.Due_Date:
-            try:
-                due_dt = datetime.datetime.fromisoformat(task.Due_Date.split('T')[0])
-                return (due_dt - self.ctx.start_date).days
-            except: pass
-        return None
+        # ─────────────────────────────────────────────
+        # 4. WEEK_HOMOGENEITY_PENALTY (Deviazione taglie)
+        # ─────────────────────────────────────────────
+        week_score_vars = getattr(self.ctx, 'week_score_vars', [])
+        N = len(week_score_vars)
+        if N >= 2:
+            # Calcolo di sum_sizes a fini di logging coerente
+            task_sizes = []
+            for task in self.ctx.request.tasks:
+                profile = self.ctx.task_profiles_v2[task.ID_Task]
+                cap = task.get_cap_tecnici(h_max)
+                if cap <= 0: cap = 1
+                vector = [cap] * profile.days_pieni
+                if profile.has_residuo:
+                    vector.append(profile.tecnici_residuo)
+                task_sizes.append(sum(vector))
+            sum_sizes = sum(task_sizes)
+            mean_size_val = sum_sizes / max(1, len(self.ctx.request.tasks))
+
+            max_possible_deviation = getattr(self.ctx, 'max_homogeneity_deviation', 1)
+            abs_devs = []
+            for w_idx, w_var in enumerate(week_score_vars):
+                abs_wdiff = self.ctx.model.NewIntVar(0, max_possible_deviation, f'abs_wdiff_{w_idx}')
+                self.ctx.model.Add(abs_wdiff >= w_var)
+                self.ctx.model.Add(abs_wdiff >= -w_var)
+                abs_devs.append(abs_wdiff)
+                
+                # Log M1 convertito in debug per ridurre l'I/O ad alta frequenza
+                logger.debug(
+                    f"[HOMOGENEITY-M1] week={w_idx} activeTasks={len(self.ctx.request.tasks)} "
+                    f"meanSize={mean_size_val:.2f} penaltyTerm={self.weights['WEEK_HOMOGENEITY_PENALTY']}"
+                )
+
+            terms.append(cp_model.LinearExpr.Sum(abs_devs) * self.weights["WEEK_HOMOGENEITY_PENALTY"])
+            self.ctx.objective_terms["obj_homogeneity_w"].append(cp_model.LinearExpr.Sum(abs_devs) * self.weights["WEEK_HOMOGENEITY_PENALTY"])
+
+        # ─────────────────────────────────────────────
+        # 5. SECOND_MONTH_HOMOGENEITY_PENALTY (Mensile Aggregato)
+        # ─────────────────────────────────────────────
+        start_date = self.ctx.start_date
+        first_month_days = calendar.monthrange(start_date.year, start_date.month)[1]
+        second_month_days = [d for d in self.ctx.workable_days if d >= first_month_days]
+        second_month_mean_ref = getattr(self.ctx, 'second_month_mean_size', 0.0)
+
+        if second_month_mean_ref > 0.0 and second_month_days:
+            second_month_active_vars = []
+            second_month_diffs = []
+            for t_idx, task in enumerate(self.ctx.request.tasks):
+                work_bools = [
+                    self.ctx.task_working_on_day[(t_idx, d)]
+                    for d in second_month_days
+                    if (t_idx, d) in self.ctx.task_working_on_day
+                    and not isinstance(self.ctx.task_working_on_day[(t_idx, d)], int)
+                ]
+                if not work_bools:
+                    continue
+
+                # Calcolo taglia task
+                profile = self.ctx.task_profiles_v2[task.ID_Task]
+                cap = task.get_cap_tecnici(h_max)
+                if cap <= 0: cap = 1
+                vector = [cap] * profile.days_pieni
+                if profile.has_residuo:
+                    vector.append(profile.tecnici_residuo)
+                task_size = sum(vector)
+
+                diff_val = int(round((task_size - second_month_mean_ref) * 100))
+                active = self.ctx.model.NewBoolVar(f'sm_act_{t_idx}')
+                self.ctx.model.AddMaxEquality(active, work_bools)
+                second_month_active_vars.append(active)
+                second_month_diffs.append(diff_val)
+
+            if second_month_active_vars:
+                max_dev_sm = sum(abs(v) for v in second_month_diffs)
+                if max_dev_sm > 0:
+                    sm_score = self.ctx.model.NewIntVar(-max_dev_sm, max_dev_sm, 'sm_score')
+                    self.ctx.model.Add(
+                        sm_score == cp_model.LinearExpr.Sum(
+                            [active * diff for active, diff in zip(second_month_active_vars, second_month_diffs)]
+                        )
+                    )
+
+                    abs_sm_score = self.ctx.model.NewIntVar(0, max_dev_sm, 'abs_sm_score')
+                    self.ctx.model.Add(abs_sm_score >= sm_score)
+                    self.ctx.model.Add(abs_sm_score >= -sm_score)
+
+                    sm_weight = self.weights["WEEK_HOMOGENEITY_PENALTY"] // 4
+                    m1_max = len(week_score_vars) * max_possible_deviation * abs(self.weights["WEEK_HOMOGENEITY_PENALTY"])
+                    m2_max = max_dev_sm * abs(sm_weight)
+                    
+                    ratio = m2_max / m1_max if m1_max > 0 else 0.0
+                    status = "OK"
+                    
+                    # Guardrail 1: M2 non deve dominare M1
+                    if ratio > 0.5 and sm_weight != 0:
+                        adjusted_sm_weight = int(sm_weight * (0.4 / ratio))
+                        if adjusted_sm_weight == 0:
+                            adjusted_sm_weight = -1 if sm_weight < 0 else 1
+                        logger.warning(
+                            f"[HOMOGENEITY-GUARDRAIL] M2 max contribution ({m2_max}) dominates M1 ({m1_max}). "
+                            f"Scaling sm_weight from {sm_weight} to {adjusted_sm_weight}."
+                        )
+                        sm_weight = adjusted_sm_weight
+                        m2_max = max_dev_sm * abs(sm_weight)
+                        ratio = m2_max / m1_max if m1_max > 0 else 0.0
+                        status = "WARNING"
+                        
+                    # Guardrail 2: Omogeneità complessiva non deve superare il completion bonus
+                    total_max_homogeneity = m1_max + m2_max
+                    total_completion_bonus = sum_sizes * self.weights["COMPLETION_BONUS"]
+                    if total_max_homogeneity >= total_completion_bonus:
+                        logger.warning(
+                            f"[HOMOGENEITY-GUARDRAIL] Total homogeneity penalty ({total_max_homogeneity}) "
+                            f"exceeds completion bonus ({total_completion_bonus})."
+                        )
+                        status = "WARNING"
+                        
+                    logger.debug(
+                        f"[HOMOGENEITY-GUARDRAIL] m1Contribution={m1_max} m2Contribution={m2_max} "
+                        f"ratio={ratio:.2f} status={status}"
+                    )
+                    
+                    terms.append(abs_sm_score * sm_weight)
+                    self.ctx.objective_terms["obj_homogeneity_sm"].append(abs_sm_score * sm_weight)
+
+                    logger.debug(
+                        f"[HOMOGENEITY-M2] residualTasks={len(second_month_active_vars)} "
+                        f"monthlyMeanRef={second_month_mean_ref:.2f} penaltyTerm={sm_weight}"
+                    )
+                else:
+                    logger.debug(f"[HOMOGENEITY-M2] residualTasks=0 monthlyMeanRef={second_month_mean_ref:.2f} penaltyTerm=0")
+                    logger.debug("[HOMOGENEITY-GUARDRAIL] m1Contribution=0 m2Contribution=0 ratio=0.00 status=OK")
+            else:
+                logger.debug(f"[HOMOGENEITY-M2] residualTasks=0 monthlyMeanRef={second_month_mean_ref:.2f} penaltyTerm=0")
+                logger.debug("[HOMOGENEITY-GUARDRAIL] m1Contribution=0 m2Contribution=0 ratio=0.00 status=OK")
+        else:
+            logger.debug(f"[HOMOGENEITY-M2] residualTasks=0 monthlyMeanRef={second_month_mean_ref:.2f} penaltyTerm=0")
+            logger.debug("[HOMOGENEITY-GUARDRAIL] m1Contribution=0 m2Contribution=0 ratio=0.00 status=OK")
+
+        # ─────────────────────────────────────────────
+        # 6. SPLIT_GAP_PENALTY
+        # ─────────────────────────────────────────────
+        split_gap_weight = self.scale_weight(getattr(self.ctx.request.settings, 'weight_multi_block_penalty', SOLVER_SETTINGS_REGISTRY['weight_multi_block_penalty']['default']))
+        split_gaps = getattr(self.ctx, 'split_gaps', {})
+        for base, gap_var in split_gaps.items():
+            if not isinstance(gap_var, int):
+                terms.append(gap_var * split_gap_weight)
+                self.ctx.objective_terms["obj_split_gap"].append(gap_var * split_gap_weight)
+                logger.debug(f"[SPLIT-GAP-PENALTY] base={base} penalty={split_gap_weight}")
+
+        self.ctx.w_end_vars = self.ctx.workable_end_vars
+        self.ctx.original_objective = -cp_model.LinearExpr.Sum(terms)
+        self.ctx.model.Minimize(self.ctx.original_objective + cp_model.LinearExpr.Sum([self.ctx.w_end_vars[t] * 10 for t in range(len(self.ctx.request.tasks))]))
+        logger.info("[OBJECTIVE] Obiettivo impostato.")
+

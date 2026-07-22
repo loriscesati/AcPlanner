@@ -3,17 +3,24 @@ import '../../core/app_logger.dart';
 import 'package:provider/provider.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'dart:math' as math;
-import '../dnd_confirm_dialog.dart';
+import '../../core/keys.dart';
 import '../../state/solver_state.dart';
 import '../../state/data_state.dart';
+import '../../state/app_config_state.dart';
 import 'gantt_layout_engine.dart';
 import '../dialogs/resource_management_dialog.dart';
-import 'gantt_tooltip.dart';
 import 'gantt_zoom_controls.dart';
 import 'gantt_special_cell.dart';
 import 'gantt_date_header.dart';
-import 'task_cell_content.dart';
 import 'gantt_cell_painters.dart';
+import 'gantt_tasks_painter.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart';
+import '../../core/date_utils.dart';
+import 'package:collection/collection.dart';
+
+import '../../models/planner_models.dart';
+import '../../theme.dart';
 
 /// Represents a selected cell in the Gantt chart.
 class GanttCellSelected {
@@ -39,8 +46,6 @@ class GanttCellSelected {
   int get hashCode => Object.hash(taskId, date, colIndex);
 }
 
-enum SelectionScope { single, day, cross }
-
 class GanttChart extends StatefulWidget {
   final GanttLayoutResult layout;
 
@@ -53,6 +58,8 @@ class GanttChart extends StatefulWidget {
 class _GanttChartState extends State<GanttChart> {
   late final ScrollController _verticalController = ScrollController();
   late final ScrollController _horizontalController = ScrollController();
+  late final ScrollController _wipScrollController = ScrollController();
+  late final FocusNode _focusNode = FocusNode();
 
   late int _visibleColumns;
   static const double rowHeight = 48.0;
@@ -61,18 +68,77 @@ class _GanttChartState extends State<GanttChart> {
 
   /// Currently selected cells (supports single-cell and block selection).
   Set<GanttCellSelected> _selectedCells = {};
-  SelectionScope _selectionScope = SelectionScope.single;
 
-  /// The date currently being hovered during a drag operation.
-  DateTime? _hoveredDate;
+  /// Whether the bottom WIP / unplanned tasks panel is expanded.
+  bool _isWipExpanded = false;
 
-  /// Whether a drag operation is currently active.
-  bool _isDragging = false;
+  DateTime? _lastTapTime;
+  int? _lastTapRow;
+  int? _lastTapCol;
+
+  late GanttLayoutResult _currentLayout;
 
   @override
   void initState() {
     super.initState();
-    _visibleColumns = math.min(widget.layout.totalCols, 6); // Default zoom
+    _visibleColumns = widget.layout.totalCols; // Default zoom showing all columns
+    _currentLayout = widget.layout;
+  }
+
+  @override
+  void didUpdateWidget(GanttChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.layout != widget.layout) {
+      _currentLayout = widget.layout;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    _verticalController.dispose();
+    _horizontalController.dispose();
+    _wipScrollController.dispose();
+    super.dispose();
+  }
+
+  void updateGanttView() {
+    final tasks = context.read<DataState>().tasks;
+    final solver = context.read<SolverState>();
+    final config = context.read<AppConfigState>();
+    
+    final newLayout = GanttLayoutEngine.calculate(
+      tasks: tasks,
+      schedule: solver.schedule,
+      nMax: config.nMax,
+      modifiers: context.read<DataState>().modifiers,
+    );
+    
+    setState(() {
+      _currentLayout = newLayout;
+    });
+  }
+
+  /// Returns true if [a] and [b] have the same custom_vector (both null, or listEquals).
+  bool _areVectorsCompatible(List<int>? a, List<int>? b) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    return const ListEquality<int>().equals(a, b);
+  }
+
+  /// Computes the set of task IDs whose custom_vector is compatible with [source].
+  Set<String> _computeCompatibleIds(
+    TaskModel source,
+    List<TaskModel> allTasks,
+  ) {
+    return allTasks
+        .where(
+          (taskItem) =>
+              taskItem.id != source.id &&
+              _areVectorsCompatible(taskItem.customVector, source.customVector),
+        )
+        .map((taskItem) => taskItem.id)
+        .toSet();
   }
 
   /// Selects a single task cell and logs the action.
@@ -93,7 +159,6 @@ class _GanttChartState extends State<GanttChart> {
       _selectedCells = {
         GanttCellSelected(taskId: taskId, date: date, colIndex: colIndex),
       };
-      _selectionScope = SelectionScope.single;
     });
     AppLogger.trace(
       'GANTT',
@@ -102,32 +167,31 @@ class _GanttChartState extends State<GanttChart> {
   }
 
   /// Selects all slots of the same taskId on the same day (block selection).
-  /// [colIndex] is the anchor column, [spanCols] is the merged span width.
-  void _selectBlockDay(
-    String taskId,
-    DateTime date,
-    int colIndex,
-    int spanCols,
-  ) {
+  void _selectBlockDay(String taskId, DateTime date) {
     final Set<GanttCellSelected> block = {};
-    for (int i = 0; i < spanCols; i++) {
-      final idx = colIndex + i;
-      assert(
-        idx >= 0 && idx < widget.layout.totalCols,
-        'slot index ($idx) must be in [0, ${widget.layout.totalCols - 1}]',
-      );
-      block.add(GanttCellSelected(taskId: taskId, date: date, colIndex: idx));
+    final dayIndex = widget.layout.days.indexWhere((dayLayout) => dayLayout.date == date);
+    if (dayIndex != -1) {
+      final day = widget.layout.days[dayIndex];
+      for (final cell in day.cells) {
+        if (cell.taskId == taskId && cell.type == GanttCellType.task) {
+          block.add(
+            GanttCellSelected(
+              taskId: taskId,
+              date: date,
+              colIndex: cell.colIndex,
+            ),
+          );
+        }
+      }
     }
-    // Assert: all belong to same taskId and date
     assert(
-      block.every((c) => c.taskId == taskId && c.date == date),
+      block.every((selectedCell) => selectedCell.taskId == taskId && selectedCell.date == date),
       'All block-selected cells must share the same taskId and date',
     );
     setState(() {
       _selectedCells = block;
-      _selectionScope = SelectionScope.day;
     });
-    final slots = block.map((c) => c.colIndex).toList()..sort();
+    final slots = block.map((selectedCell) => selectedCell.colIndex).toList()..sort();
     AppLogger.trace(
       'GANTT',
       '[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots',
@@ -135,24 +199,19 @@ class _GanttChartState extends State<GanttChart> {
   }
 
   /// Selects all cells of [taskId] across days (cross-day block).
-  /// For No-Gap tasks (PreemptionLock or Wj >= 48h): selects contiguous component containing [clickedDate].
-  /// For flexible tasks: selects all occurrences in the month.
   void _selectBlockCross(int row, int col) {
     final selection = _layoutEngine.computeBlockCrossSelection(
       layoutResult: widget.layout,
-      tapRow: row,
+      tapRow: row - 1,
       tapCol: col,
       tasks: context.read<DataState>().tasks,
     );
 
     if (selection.isEmpty) return;
 
-    // Recuperiamo il taskId dal primo elemento per creare gli oggetti GanttCellSelected
     final first = selection.first;
     final day = widget.layout.days[first.$1];
-    final cell = day.cells.firstWhere(
-      (c) => c.colIndex <= first.$2 && c.colIndex + c.spanCols > first.$2,
-    );
+    final cell = day.cells.firstWhere((layoutCell) => layoutCell.colIndex == first.$2);
     final taskId = cell.taskId!;
 
     final Set<GanttCellSelected> block = selection
@@ -167,18 +226,30 @@ class _GanttChartState extends State<GanttChart> {
 
     setState(() {
       _selectedCells = block;
-      _selectionScope = SelectionScope.cross;
     });
   }
 
   /// Clears the current cell selection and logs the action.
   void _clearSelection() {
-    if (_selectedCells.isEmpty) return; // Nothing to clear
+    final solver = context.read<SolverState>();
+    if (_selectedCells.isEmpty && solver.selectedTaskId == null) return;
     setState(() => _selectedCells = {});
+    if (solver.selectedTaskId != null) {
+      solver.setSelectedTask(null);
+    }
     AppLogger.trace(
       'GANTT',
       '[CELL_SELECT] taskId=null date=null colIndex=null action=cleared',
     );
+  }
+
+  /// Clears swap mode (and optionally also the cell selection).
+  void _cancelSwapMode() {
+    final solver = context.read<SolverState>();
+    if (solver.swapSource != null) {
+      solver.setSwapSource(null);
+      AppLogger.trace('GANTT', '[SWAP_MODE] Cancelled by user');
+    }
   }
 
   void _handleZoomIn() {
@@ -188,415 +259,492 @@ class _GanttChartState extends State<GanttChart> {
   }
 
   void _handleZoomOut() {
-    if (_visibleColumns < widget.layout.totalCols) {
+    if (_visibleColumns < _currentLayout.totalCols) {
       setState(() => _visibleColumns++);
     }
   }
 
-  /// Checks if a specific cell is currently selected.
-  /// Matches by (taskId, date) since merged cells render as a single widget.
-  bool _isCellSelected(String? taskId, DateTime date, int colIndex) {
-    if (_selectedCells.isEmpty || taskId == null) return false;
-    return _selectedCells.any((s) => s.taskId == taskId && s.date == date);
-  }
-
   @override
   Widget build(BuildContext context) {
+    final selectedTaskId = context.select<SolverState, String?>(
+      (solverState) => solverState.selectedTaskId,
+    );
+    final swapSource = context.select<SolverState, TaskModel?>(
+      (solverState) => solverState.swapSource,
+    );
+    final modifiers = context
+        .select<DataState, Map<DateTime, DayCapacityModifiers>>(
+          (dataState) => dataState.modifiers,
+        );
+    final allTasks = context.select<DataState, List<TaskModel>>(
+      (dataState) => dataState.tasks,
+    );
+    final swapCompatibleIds = swapSource != null
+        ? _computeCompatibleIds(swapSource, allTasks)
+        : null;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final colWidth = (constraints.maxWidth - 100) / _visibleColumns;
-        const headerHeight = 40.0;
         const dateColWidth = 100.0;
+        final activeVisibleCols = math.max(
+          1,
+          math.min(_visibleColumns, _currentLayout.totalCols),
+        );
+        final colWidth = math.max(
+          60.0,
+          (constraints.maxWidth - dateColWidth - 16) / activeVisibleCols,
+        );
+        const headerHeight = 40.0;
 
-        return Stack(
-          children: [
-            TableView.builder(
-              verticalDetails: ScrollableDetails.vertical(
-                controller: _verticalController,
-              ),
-              horizontalDetails: ScrollableDetails.horizontal(
-                controller: _horizontalController,
-              ),
-              columnCount: widget.layout.totalCols + 1,
-              rowCount: widget.layout.days.length + 1,
-              pinnedColumnCount: 1,
-              pinnedRowCount: 1,
-              columnBuilder: (index) {
-                if (index == 0) {
-                  return const TableSpan(
-                    extent: FixedTableSpanExtent(dateColWidth),
-                    foregroundDecoration: TableSpanDecoration(
-                      border: TableSpanBorder(
-                        trailing: BorderSide(color: Colors.black12),
-                      ),
-                    ),
-                  );
-                }
+        final double totalHeight = _currentLayout.days.length * rowHeight;
+        final double totalWidth = _currentLayout.totalCols * colWidth;
 
-                // In realtà TableSpan è per l'intera colonna.
-                // Ma i giorni cambiano per riga, non per colonna!
-                // Ah, aspetta. Il Gantt di AcPlanner ha le DATE sulle RIGHE (vicinity.row) e i TECNICI sulle COLONNE (vicinity.column).
-                // Quindi la larghezza weekend deve essere applicata alle RIGHE? No, la larghezza è della colonna (tecnico).
-                // Aspetta, se le date sono sulle RIGHE, allora la LARGHEZZA del weekend non ha senso, semmai l'ALTEZZA?
-                // Controlliamo il cellBuilder:
-                // vicinity.row == 0 -> Header Tecnici
-                // vicinity.column == 0 -> Header Date
-                // Quindi le DATE sono le RIGHE.
-                // Allora l'utente ha chiesto "larghezza_weekend = larghezza_giorno_lavorativo * 0.7"
-                // ma probabilmente intendeva l'ALTEZZA della riga se le date sono righe.
-                // O forse ha confuso riga/colonna.
-                // Vediamo: "Le colonne dei weekend possono essere leggermente più strette".
-                // Se le date fossero colonne, allora ok. Ma qui le date sono righe.
+        final paintChild = RepaintBoundary(
+          key: ValueKey(_currentLayout),
+          child: CustomPaint(
+            size: Size(totalWidth, totalHeight),
+            painter: GanttTasksPainter(
+              layout: _currentLayout,
+              colWidth: colWidth,
+              rowHeight: rowHeight,
+              selectedTaskId: selectedTaskId,
+              selectedCells: _selectedCells,
+              colorScheme: Theme.of(context).colorScheme,
+              swapSourceTaskId: swapSource?.id,
+              swapCompatibleIds: swapCompatibleIds,
+            ),
+          ),
+        );
 
-                return TableSpan(
-                  extent: FixedTableSpanExtent(colWidth),
-                  foregroundDecoration: const TableSpanDecoration(
-                    border: TableSpanBorder(
-                      trailing: BorderSide(color: Colors.black12),
-                    ),
-                  ),
-                );
-              },
-              rowBuilder: (index) {
-                if (index == 0) {
-                  return const TableSpan(
-                    extent: FixedTableSpanExtent(headerHeight),
-                    foregroundDecoration: TableSpanDecoration(
-                      border: TableSpanBorder(
-                        trailing: BorderSide(color: Colors.black12),
-                      ),
-                    ),
-                  );
-                }
-                final date = widget.layout.days[index - 1].date;
-                final isWeekend = date.weekday >= 6;
-                final data = context.read<DataState>();
-                final mod =
-                    data.modifiers[DateTime(date.year, date.month, date.day)];
-                final hasOvertime = mod?.straordinario != null;
+        final unplannedTasks = _getUnplannedTasks(context);
+        final hasUnplanned = unplannedTasks.isNotEmpty;
 
-                double height = rowHeight;
-                if (isWeekend && !hasOvertime) {
-                  height =
-                      rowHeight * 0.8; // Leggermente più bassa se weekend vuoto
-                }
-
-                return TableSpan(
-                  extent: FixedTableSpanExtent(height),
-                  foregroundDecoration: const TableSpanDecoration(
-                    border: TableSpanBorder(
-                      trailing: BorderSide(color: Colors.black12),
-                    ),
-                  ),
-                );
-              },
-              cellBuilder: (context, vicinity) {
-                // Header Angolo
-                if (vicinity.row == 0 && vicinity.column == 0) {
-                  return TableViewCell(
-                    child: _buildHeaderCell("", isHeader: true),
-                  );
-                }
-
-                // Header Tecnici (Riga 0)
-                if (vicinity.row == 0) {
-                  return TableViewCell(
-                    child: _buildHeaderCell(
-                      "Tek. ${vicinity.column}",
-                      isHeader: true,
-                      colIndex: vicinity.column,
-                    ),
-                  );
-                }
-
-                final dayLayout = widget.layout.days[vicinity.row - 1];
-                if (vicinity.column == 0) {
-                  return TableViewCell(
-                    child: DragTarget<Map<String, dynamic>>(
-                      onWillAcceptWithDetails: (details) {
-                        final data = details.data;
-                        final taskId = data['taskId'] as String;
-                        final fromDate = data['fromDate'] as DateTime;
-                        final solver = context.read<SolverState>();
-                        final error = solver.validateAndProcessDrop(
-                          taskId: taskId,
-                          fromDate: fromDate,
-                          targetDate: dayLayout.date,
-                        );
-                        final isValid = error == null || error == "IGNORE";
-
-                        if (_hoveredDate != dayLayout.date) {
-                          setState(() => _hoveredDate = dayLayout.date);
-                          AppLogger.trace(
-                            'GANTT',
-                            '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}',
-                          );
-                        }
-                        return isValid;
-                      },
-                      onLeave: (_) => setState(() => _hoveredDate = null),
-                      onAcceptWithDetails: (details) {
-                        setState(() => _hoveredDate = null);
-                        final data = details.data;
-                        final taskId = data['taskId'] as String;
-                        final fromDate = data['fromDate'] as DateTime;
-
-                        final solver = context.read<SolverState>();
-                        final error = solver.validateAndProcessDrop(
-                          taskId: taskId,
-                          fromDate: fromDate,
-                          targetDate: dayLayout.date,
-                        );
-
-                        if (error == null) {
-                          final dataState = context.read<DataState>();
-
-                          // Assert: dialog non compare mai se isSolverLocked == false
-                          assert(
-                            solver.isSolverLocked,
-                            "Solver must be locked before opening DND dialog",
-                          );
-
-                          showDialog<DndConfirmResult>(
-                            context: context,
-                            barrierDismissible: false,
-                            builder: (context) => DndConfirmDialog(
-                              taskId: taskId,
-                              targetDate: dayLayout.date,
-                            ),
-                          ).then((result) {
-                            if (!mounted) return;
-                            if (result == null) {
-                              solver.unlockSolver("cancelled");
-                              return;
+        return Focus(
+          focusNode: _focusNode,
+          autofocus: true,
+          onKeyEvent: (node, event) {
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
+              _cancelSwapMode();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: GestureDetector(
+            // Tap fuori: annulla swap mode se attiva
+            onTap: () {
+              if (context.read<SolverState>().swapSource != null) {
+                _cancelSwapMode();
+              }
+            },
+            child: Column(
+              children: [
+                Expanded(
+                  child: Stack(
+                    alignment: Alignment.topLeft,
+                    children: [
+                      Scrollbar(
+                        controller: _verticalController,
+                        thumbVisibility: true,
+                        trackVisibility: true,
+                        interactive: true,
+                        child: TableView.builder(
+                          verticalDetails: ScrollableDetails.vertical(
+                            controller: _verticalController,
+                          ),
+                          horizontalDetails: ScrollableDetails.horizontal(
+                            controller: _horizontalController,
+                          ),
+                          columnCount: _currentLayout.totalCols + 1,
+                          rowCount: _currentLayout.days.length + 1,
+                          pinnedColumnCount: 1,
+                          pinnedRowCount: 1,
+                          columnBuilder: (index) {
+                            if (index == 0) {
+                              return const TableSpan(
+                                extent: FixedTableSpanExtent(dateColWidth),
+                                foregroundDecoration: TableSpanDecoration(
+                                  border: TableSpanBorder(
+                                    trailing: BorderSide(color: Colors.black12),
+                                  ),
+                                ),
+                              );
                             }
 
-                            // Procedi all'aggiornamento (Step 3B)
-                            // Per ora logghiamo solo l'intento come richiesto
-                            AppLogger.trace(
-                              'GANTT',
-                              '[DND_EDIT_PREVIEW] taskId=$taskId targetDate=${result.targetDate} mode=${result.mode}',
+                            return TableSpan(
+                              extent: FixedTableSpanExtent(colWidth),
+                              foregroundDecoration: const TableSpanDecoration(
+                                border: TableSpanBorder(
+                                  trailing: BorderSide(color: Colors.black12),
+                                ),
+                              ),
                             );
-
-                            solver.unlockSolver("confirmed");
-                            dataState.applyDropAction(
-                              taskId: taskId,
-                              targetDate: dayLayout.date,
-                              isHardConstraint:
-                                  result.mode == DndConfirmMode.hard,
+                          },
+                          rowBuilder: (index) {
+                            if (index == 0) {
+                              return const TableSpan(
+                                extent: FixedTableSpanExtent(headerHeight),
+                                foregroundDecoration: TableSpanDecoration(
+                                  border: TableSpanBorder(
+                                    trailing: BorderSide(color: Colors.black12),
+                                  ),
+                                ),
+                              );
+                            }
+                            final date = _currentLayout.days[index - 1].date;
+                            BorderSide trailingBorder = const BorderSide(
+                              color: Colors.black12,
                             );
-
-                            // Garantiamo che lo state sia propagato prima del build del payload
-                            Future.microtask(() {
-                              if (mounted) {
-                                solver.optimize(repairAfterDrop: true);
+                            if (index < _currentLayout.days.length) {
+                              final nextDate = _currentLayout.days[index].date;
+                              if (nextDate.month != date.month) {
+                                trailingBorder = const BorderSide(
+                                  color: Colors.black,
+                                  width: 2.5,
+                                );
                               }
-                            });
-                          });
-                        } else if (error != "IGNORE") {
-                          solver.unlockSolver("cancelled");
-                          final messenger = ScaffoldMessenger.of(context);
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(error),
-                              backgroundColor: Colors.redAccent,
-                              duration: const Duration(seconds: 3),
-                            ),
-                          );
-                        }
-                      },
-                      builder: (context, candidateData, rejectedData) =>
-                          _buildDateCell(dayLayout.date, vicinity.row),
-                    ),
-                  );
-                }
-
-                final cell = _getCellAt(dayLayout, vicinity.column - 1);
-
-                Widget? cellWidget;
-
-                if (cell != null && cell.colIndex == vicinity.column - 1) {
-                  switch (cell.type) {
-                    case GanttCellType.task:
-                      final isSelected = _isCellSelected(
-                        cell.taskId,
-                        dayLayout.date,
-                        cell.colIndex,
-                      );
-                      Widget task = buildTaskCell(
-                        cell,
-                        colWidth,
-                        rowHeight,
-                        onCellSelected: () => _selectCell(
-                          cell.taskId!,
-                          dayLayout.date,
-                          cell.colIndex,
-                        ),
-                        onBlockSelected: () => _selectBlockDay(
-                          cell.taskId!,
-                          dayLayout.date,
-                          cell.colIndex,
-                          cell.spanCols,
-                        ),
-                        onBlockCrossSelected: () => _selectBlockCross(
-                          vicinity.row,
-                          vicinity.column - 1,
-                        ),
-                      );
-
-                      task = _wrapWithSelection(
-                        child: task,
-                        isSelected: isSelected,
-                      );
-
-                      if (isSelected) {
-                        task = _wrapWithDraggable(
-                          task,
-                          cell,
-                          dayLayout.date,
-                          colWidth,
-                        );
-                        if (_isDragging) {
-                          task = Opacity(opacity: 0.4, child: task);
-                        }
-                      }
-                      cellWidget = task;
-                      break;
-                    case GanttCellType.nullSlot:
-                      cellWidget = GestureDetector(
-                        onTap: _clearSelection,
-                        child: _buildEmptyCell(vicinity.row, dayLayout.date),
-                      );
-                      break;
-                    case GanttCellType.error:
-                      cellWidget = GestureDetector(
-                        onTap: _clearSelection,
-                        child: _buildErrorCell(cell),
-                      );
-                      break;
-                    default:
-                      cellWidget = GestureDetector(
-                        onTap: _clearSelection,
-                        child: _buildSpecialCell(cell, colWidth, vicinity.row),
-                      );
-                      break;
-                  }
-                }
-
-                return TableViewCell(
-                  columnMergeStart:
-                      cell != null && cell.colIndex == vicinity.column - 1
-                      ? cell.colIndex + 1
-                      : null,
-                  columnMergeSpan:
-                      cell != null && cell.colIndex == vicinity.column - 1
-                      ? cell.spanCols
-                      : null,
-                  child: DragTarget<Map<String, dynamic>>(
-                    onWillAcceptWithDetails: (details) {
-                      final data = details.data;
-                      final taskId = data['taskId'] as String;
-                      final fromDate = data['fromDate'] as DateTime;
-
-                      final solver = context.read<SolverState>();
-                      final error = solver.validateAndProcessDrop(
-                        taskId: taskId,
-                        fromDate: fromDate,
-                        targetDate: dayLayout.date,
-                      );
-                      final isValid = error == null || error == "IGNORE";
-
-                      if (_hoveredDate != dayLayout.date) {
-                        setState(() => _hoveredDate = dayLayout.date);
-                        AppLogger.trace(
-                          'GANTT',
-                          '[DND_DRAG_OVER] targetDate=${dayLayout.date.toIso8601String().split('T')[0]} isValidTarget=$isValid reason=${error ?? "ok"}',
-                        );
-                      }
-                      return isValid;
-                    },
-                    onLeave: (_) => setState(() => _hoveredDate = null),
-                    onAcceptWithDetails: (details) {
-                      setState(() => _hoveredDate = null);
-                      final data = details.data;
-                      final taskId = data['taskId'] as String;
-                      final fromDate = data['fromDate'] as DateTime;
-
-                      final solver = context.read<SolverState>();
-                      final error = solver.validateAndProcessDrop(
-                        taskId: taskId,
-                        fromDate: fromDate,
-                        targetDate: dayLayout.date,
-                      );
-
-                      if (error == null) {
-                        final dataState = context.read<DataState>();
-
-                        // Assert: dialog non compare mai se isSolverLocked == false
-                        assert(
-                          solver.isSolverLocked,
-                          "Solver must be locked before opening DND dialog",
-                        );
-
-                        showDialog<DndConfirmResult>(
-                          context: context,
-                          barrierDismissible: false,
-                          builder: (context) => DndConfirmDialog(
-                            taskId: taskId,
-                            targetDate: dayLayout.date,
-                          ),
-                        ).then((result) {
-                          if (!mounted) return;
-                          if (result == null) {
-                            solver.unlockSolver("cancelled");
-                            return;
-                          }
-
-                          solver.unlockSolver("confirmed");
-                          dataState.applyDropAction(
-                            taskId: taskId,
-                            targetDate: dayLayout.date,
-                            isHardConstraint:
-                                result.mode == DndConfirmMode.hard,
-                          );
-
-                          // Garantiamo che lo state sia propagato prima del build del payload
-                          Future.microtask(() {
-                            if (mounted) {
-                              solver.optimize(repairAfterDrop: true);
                             }
-                          });
-                        });
-                      } else if (error != "IGNORE") {
-                        solver.unlockSolver("cancelled");
-                        final messenger = ScaffoldMessenger.of(context);
-                        messenger.showSnackBar(
-                          SnackBar(
-                            content: Text(error),
-                            backgroundColor: Colors.redAccent,
-                            duration: const Duration(seconds: 3),
+
+                            return TableSpan(
+                              extent: const FixedTableSpanExtent(rowHeight),
+                              foregroundDecoration: TableSpanDecoration(
+                                border: TableSpanBorder(
+                                  trailing: trailingBorder,
+                                ),
+                              ),
+                            );
+                          },
+                          cellBuilder: (context, vicinity) {
+                            if (vicinity.row == 0 && vicinity.column == 0) {
+                              return TableViewCell(
+                                child: _buildHeaderCell("", isHeader: true),
+                              );
+                            }
+
+                            if (vicinity.row == 0) {
+                              return TableViewCell(
+                                child: _buildHeaderCell(
+                                  "Tek. ${vicinity.column}",
+                                  isHeader: true,
+                                  colIndex: vicinity.column,
+                                ),
+                              );
+                            }
+
+                            final dayLayout =
+                                _currentLayout.days[vicinity.row - 1];
+                            if (vicinity.column == 0) {
+                              return TableViewCell(
+                                child: _buildDateCell(
+                                  dayLayout.date,
+                                  vicinity.row,
+                                  modifiers,
+                                ),
+                              );
+                            }
+
+                            final cell = _getCellAt(
+                              dayLayout,
+                              vicinity.column - 1,
+                            );
+                            Widget? cellWidget;
+
+                            if (cell != null &&
+                                cell.colIndex == vicinity.column - 1) {
+                              switch (cell.type) {
+                                case GanttCellType.task:
+                                  cellWidget = _buildEmptyCell(
+                                    vicinity.row,
+                                    cell.colIndex,
+                                    dayLayout.date,
+                                  );
+                                  break;
+                                case GanttCellType.nullSlot:
+                                  cellWidget = _buildEmptyCell(
+                                    vicinity.row,
+                                    cell.colIndex,
+                                    dayLayout.date,
+                                  );
+                                  break;
+                                case GanttCellType.error:
+                                  cellWidget = _buildErrorCell(cell);
+                                  break;
+                                default:
+                                  cellWidget = _buildSpecialCell(
+                                    cell,
+                                    colWidth,
+                                    vicinity.row,
+                                  );
+                                  break;
+                              }
+                            }
+
+                            return TableViewCell(
+                              child: cellWidget ?? const SizedBox.expand(),
+                            );
+                          },
+                        ),
+                      ),
+
+                      // Overlay CustomPaint per il rendering dei blocchi task in "Tetris-Style"
+                      Positioned(
+                        left: dateColWidth,
+                        top: headerHeight,
+                        right: 16.0,
+                        bottom: 0,
+                        child: ClipRect(
+                          child: AnimatedBuilder(
+                            animation: Listenable.merge([
+                              _verticalController,
+                              _horizontalController,
+                            ]),
+                            child: paintChild,
+                            builder: (context, child) {
+                              final double xOffset =
+                                  _horizontalController.hasClients
+                                  ? _horizontalController.offset
+                                  : 0.0;
+                              final double yOffset =
+                                  _verticalController.hasClients
+                                  ? _verticalController.offset
+                                  : 0.0;
+                              final double totalHeight =
+                                  _currentLayout.days.length * rowHeight;
+                              final double totalWidth =
+                                  _currentLayout.totalCols * colWidth;
+
+                              return Listener(
+                                behavior: HitTestBehavior.opaque,
+                                onPointerSignal: (pointerSignal) {
+                                  if (pointerSignal is PointerScrollEvent) {
+                                    if (pointerSignal.scrollDelta.dx != 0) {
+                                      final newOffset =
+                                          _horizontalController.offset +
+                                          pointerSignal.scrollDelta.dx;
+                                      _horizontalController.jumpTo(
+                                        newOffset.clamp(
+                                          0.0,
+                                          _horizontalController
+                                              .position
+                                              .maxScrollExtent,
+                                        ),
+                                      );
+                                    } else {
+                                      final newOffset =
+                                          _verticalController.offset +
+                                          pointerSignal.scrollDelta.dy;
+                                      _verticalController.jumpTo(
+                                        newOffset.clamp(
+                                          0.0,
+                                          _verticalController
+                                              .position
+                                              .maxScrollExtent,
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                                onPointerDown: (event) {
+                                  final double absoluteY =
+                                      event.localPosition.dy + yOffset;
+                                  final double absoluteX =
+                                      event.localPosition.dx + xOffset;
+                                  final int row = (absoluteY ~/ rowHeight)
+                                      .clamp(0, _currentLayout.days.length - 1);
+                                  final int col = (absoluteX ~/ colWidth).clamp(
+                                    0,
+                                    _currentLayout.totalCols - 1,
+                                  );
+                                  final dayLayout = _currentLayout.days[row];
+                                  final cell = _getCellAt(dayLayout, col);
+
+                                  final bool isPrimaryClick = event.buttons == kPrimaryButton;
+                                  final bool isSecondaryClick = event.buttons == kSecondaryButton;
+                                  final bool isTaskCell = cell != null &&
+                                      cell.type == GanttCellType.task &&
+                                      cell.taskId != null;
+
+                                  // --- SWAP MODE: intercetta click sinistro prima della selezione normale ---
+                                  if (isPrimaryClick) {
+                                    final solver = context.read<SolverState>();
+                                    if (solver.swapSource != null) {
+                                      final currentSwapSource =
+                                          solver.swapSource!;
+                                      if (isTaskCell) {
+                                        // Trova il TaskModel del target
+                                        final targetTask = context
+                                            .read<DataState>()
+                                            .tasks
+                                            .firstWhereOrNull(
+                                              (taskModel) => taskModel.id == cell.taskId,
+                                            );
+                                        final bool isTargetCompatible = targetTask != null &&
+                                            _areVectorsCompatible(
+                                              currentSwapSource.customVector,
+                                              targetTask.customVector,
+                                            ) &&
+                                            currentSwapSource.id !=
+                                                targetTask.id;
+
+                                        if (isTargetCompatible) {
+                                          // Esegui lo swap!
+                                          final swapped = solver.executeSwap(
+                                            targetTask,
+                                          );
+                                          if (swapped) {
+                                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                                              if (mounted) {
+                                                updateGanttView();
+                                              }
+                                            });
+                                            AppLogger.info(
+                                              'GANTT',
+                                              '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
+                                            );
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
+                                                ),
+                                                backgroundColor: const Color(
+                                                  0xFF2E7D32,
+                                                ),
+                                                duration: const Duration(
+                                                  seconds: 3,
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                          return;
+                                        } else {
+                                          // Task non compatibile o stesso task: annulla swap mode
+                                          _cancelSwapMode();
+                                          return;
+                                        }
+                                      } else {
+                                        // Click su cella vuota: annulla swap mode
+                                        _cancelSwapMode();
+                                        return;
+                                      }
+                                    }
+                                  }
+
+                                  if (isPrimaryClick) {
+                                    if (isTaskCell) {
+                                      // Manual double click tracking
+                                      final now = DateTime.now();
+                                      final bool isDoubleClick = _lastTapTime != null &&
+                                          now.difference(_lastTapTime!) <
+                                              const Duration(
+                                                milliseconds: 300,
+                                              ) &&
+                                          _lastTapRow == row &&
+                                          _lastTapCol == col;
+
+                                      if (isDoubleClick) {
+                                        // Double click action
+                                        context
+                                            .read<SolverState>()
+                                            .setSelectedTask(cell.taskId!);
+                                        _selectBlockDay(
+                                          cell.taskId!,
+                                          dayLayout.date,
+                                        );
+                                        scaffoldKey.currentState
+                                            ?.openEndDrawer();
+
+                                        // Reset tap memory
+                                        _lastTapTime = null;
+                                        _lastTapRow = null;
+                                        _lastTapCol = null;
+                                        return;
+                                      }
+
+                                      _lastTapTime = now;
+                                      _lastTapRow = row;
+                                      _lastTapCol = col;
+
+                                      // Single click action
+                                      final isAltPressed =
+                                          HardwareKeyboard
+                                              .instance
+                                              .logicalKeysPressed
+                                              .contains(
+                                                LogicalKeyboardKey.altLeft,
+                                              ) ||
+                                          HardwareKeyboard
+                                              .instance
+                                              .logicalKeysPressed
+                                              .contains(
+                                                LogicalKeyboardKey.altRight,
+                                              );
+                                      context
+                                          .read<SolverState>()
+                                          .setSelectedTask(cell.taskId!);
+                                      if (isAltPressed) {
+                                        _selectBlockCross(row + 1, col);
+                                      } else {
+                                        _selectCell(
+                                          cell.taskId!,
+                                          dayLayout.date,
+                                          col,
+                                        );
+                                      }
+                                    } else {
+                                      _clearSelection();
+                                    }
+                                  } else if (isSecondaryClick) {
+                                    // Right-click action (Secondary tap)
+                                    if (isTaskCell) {
+                                      _showTaskContextMenu(
+                                        context,
+                                        event.position,
+                                        cell.taskId!,
+                                        dayLayout.date,
+                                      );
+                                    }
+                                  }
+                                },
+                                child: Transform.translate(
+                                  offset: Offset(-xOffset, -yOffset),
+                                  child: OverflowBox(
+                                    minWidth: 0.0,
+                                    maxWidth: double.infinity,
+                                    minHeight: 0.0,
+                                    maxHeight: double.infinity,
+                                    alignment: Alignment.topLeft,
+                                    child: SizedBox(
+                                      width: totalWidth,
+                                      height: totalHeight,
+                                      child: child,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                        );
-                      }
-                    },
-                    builder: (context, candidateData, rejectedData) =>
-                        cellWidget ?? const SizedBox.expand(),
+                        ),
+                      ),
+
+                      // Zoom Controller
+                      Positioned(
+                        bottom: 20,
+                        right: 20,
+                        child: GanttZoomControls(
+                          visibleColumns: _visibleColumns,
+                          totalCols: _currentLayout.totalCols,
+                          onZoomIn: _handleZoomIn,
+                          onZoomOut: _handleZoomOut,
+                        ),
+                      ),
+                    ],
                   ),
-                );
-              },
+                ),
+                if (hasUnplanned) _buildWipPanel(context, unplannedTasks),
+              ],
             ),
-            // Zoom Controller
-            Positioned(
-              bottom: 20,
-              right: 20,
-              child: GanttZoomControls(
-                visibleColumns: _visibleColumns,
-                totalCols: widget.layout.totalCols,
-                onZoomIn: _handleZoomIn,
-                onZoomOut: _handleZoomOut,
-              ),
-            ),
-          ],
+          ),
         );
       },
     );
@@ -605,11 +753,6 @@ class _GanttChartState extends State<GanttChart> {
   GanttCellLayout? _getCellAt(GanttDayLayout day, int colIndex) {
     for (final cell in day.cells) {
       if (cell.colIndex == colIndex) return cell;
-      // Se la colonna è coperta da uno span, ritorna la cella anchor
-      if (cell.colIndex < colIndex &&
-          cell.colIndex + cell.spanCols > colIndex) {
-        return cell;
-      }
     }
     return null;
   }
@@ -668,40 +811,37 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  Widget _buildDateCell(DateTime date, int rowIndex) {
-    final data = context.watch<DataState>();
-    final isHovered =
-        _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
-
+  Widget _buildDateCell(
+    DateTime date,
+    int rowIndex,
+    Map<DateTime, DayCapacityModifiers> modifiers,
+  ) {
     return GanttDateHeader(
       date: date,
       rowIndex: rowIndex,
-      modifiers: data.modifiers,
-      isHovered: isHovered,
+      modifiers: modifiers,
+      isHovered: false,
       onAction: () => _showUnavailabilityDialog(date),
     );
   }
 
-  Widget _buildEmptyCell(int rowIndex, DateTime date) {
+  Widget _buildEmptyCell(int rowIndex, int colIndex, DateTime date) {
     final isWeekend = date.weekday >= 6;
     final data = context.read<DataState>();
     final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
     final hasOvertime = mod?.straordinario != null;
     final isClosed = mod?.chiusuraAziendale ?? false;
 
-    Color bgColor;
-    if (_hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date)) {
-      bgColor = Theme.of(
-        context,
-      ).colorScheme.primaryContainer.withValues(alpha: 0.2);
-    } else if ((isWeekend || isClosed) && !hasOvertime) {
-      bgColor = const Color(0xFFF5F5F5); // Grigio weekend "spento"
-    } else {
-      bgColor = rowIndex.isEven
-          ? const Color(0xFFF8F8F8)
-          : const Color(0xFFF2F2F2);
-    }
+    final ganttColors = Theme.of(context).extension<GanttThemeColors>()!;
+    final bool isRestrictedDay = isWeekend || isClosed;
+    final int numWorkingTechs = hasOvertime ? mod!.straordinario!.numTecnici : 0;
+    final bool isNonWorkingCell = isRestrictedDay && (!hasOvertime || colIndex >= numWorkingTechs);
 
+    final Color bgColor = isNonWorkingCell
+        ? ganttColors.weekendBg
+        : (rowIndex.isEven ? ganttColors.alternateRowEven : ganttColors.alternateRowOdd);
+
+    // Nessuna gesture drag-drop: la gestione è interamente basata su tap/interazioni statiche
     return GestureDetector(
       onSecondaryTapDown: (details) => _showUnavailabilityDialog(date),
       child: Container(
@@ -718,24 +858,25 @@ class _GanttChartState extends State<GanttChart> {
     double colWidth,
     int rowIndex,
   ) {
-    final date = widget.layout.days[rowIndex - 1].date;
+    final date = _currentLayout.days[rowIndex - 1].date;
     final isWeekend = date.weekday >= 6;
     final data = context.read<DataState>();
     final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
     final hasOvertime = mod?.straordinario != null;
     final isClosed = mod?.chiusuraAziendale ?? false;
 
-    if ((isWeekend || isClosed) && !hasOvertime) {
-      return _buildEmptyCell(rowIndex, date);
-    }
+    final bool isRestrictedDay = isWeekend || isClosed;
+    final int numWorkingTechs = hasOvertime ? mod!.straordinario!.numTecnici : 0;
+    final bool isCellExcluded = isRestrictedDay && (!hasOvertime || layout.colIndex >= numWorkingTechs);
 
-    final isHoveredRow =
-        _hoveredDate != null && DateUtils.isSameDay(_hoveredDate!, date);
+    if (isCellExcluded) {
+      return _buildEmptyCell(rowIndex, layout.colIndex, date);
+    }
 
     return GanttSpecialCell(
       layout: layout,
       isAlternate: rowIndex.isEven,
-      isHovered: isHoveredRow,
+      isHovered: false,
     );
   }
 
@@ -746,143 +887,573 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  Widget _wrapWithDraggable(
-    Widget child,
-    GanttCellLayout cell,
+  void _showTaskContextMenu(
+    BuildContext context,
+    Offset position,
+    String taskId,
     DateTime date,
-    double colWidth,
   ) {
-    if (_selectedCells.isEmpty) return child;
+    final dataState = context.read<DataState>();
 
-    // Check if THIS cell is part of the current selection
-    final isPart = _selectedCells.any(
-      (s) => s.taskId == cell.taskId && s.date == date,
-    );
-    if (!isPart) return child;
-
-    return Draggable<Map<String, dynamic>>(
-      data: {
-        'taskId': cell.taskId,
-        'fromDate': date,
-        'scope': _selectionScope.name,
-        'cellCount': _selectedCells.length,
-      },
-      onDragStarted: () {
-        setState(() => _isDragging = true);
-        context.read<SolverState>().lockSolver(cell.taskId!);
-        final dates =
-            _selectedCells
-                .map((s) => s.date.toIso8601String().split('T')[0])
-                .toSet()
-                .toList()
-              ..sort();
-        AppLogger.trace(
-          'GANTT',
-          '[DND_DRAG_START] taskId=${cell.taskId} selectionScope=${_selectionScope.name} fromDate=${date.toIso8601String().split('T')[0]} selectedDays=$dates cellCount=${_selectedCells.length}',
-        );
-      },
-      onDragEnd: (details) {
-        final solver = context.read<SolverState>();
-        setState(() {
-          _isDragging = false;
-          _hoveredDate = null;
-        });
-        if (!details.wasAccepted) {
-          solver.unlockSolver("cancelled");
-        }
-        AppLogger.trace(
-          'GANTT',
-          '[DND_DRAG_END] taskId=${cell.taskId} fromDate=${date.toIso8601String().split('T')[0]} targetDate=${_hoveredDate?.toIso8601String().split('T')[0]} dropped=${details.wasAccepted}',
-        );
-      },
-      feedback: Opacity(
-        opacity: 0.6,
-        child: Material(
-          type: MaterialType.transparency,
-          child: _buildDragGhost(cell, colWidth),
-        ),
+    final task = dataState.tasks.firstWhere(
+      (taskModel) => taskModel.id == taskId,
+      orElse: () => dataState.tasks.firstWhere(
+        (taskModel) => taskModel.id.normalizedTaskId == taskId.normalizedTaskId,
+        orElse: () => dataState.tasks.first,
       ),
-      child: child,
+    );
+
+    showMenu(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: <PopupMenuEntry<dynamic>>[
+        PopupMenuItem(
+          onTap: () => _pickStartDate(context, task, date),
+          child: const LabelIcon(
+            Icons.play_circle_outline_rounded,
+            "Inizia il cantiere il...",
+          ),
+        ),
+        PopupMenuItem(
+          onTap: () => _pickDueDate(context, task, date),
+          child: const LabelIcon(
+            Icons.event_available_rounded,
+            "Finisci il cantiere entro il...",
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          onTap: () {
+            dataState.updateTaskProperty(
+              task.id,
+              (t) => t.copyWith(
+                isFixed: !t.isFixed,
+                startDateUserJ: !t.isFixed
+                    ? date.toIso8601String().split('T')[0]
+                    : t.startDateUserJ,
+                isManualModification: true,
+              ),
+            );
+          },
+          child: LabelIcon(
+            task.isFixed ? Icons.lock_open : Icons.lock,
+            task.isFixed ? "Rendi data flessibile" : "Fissa a questa data",
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          onTap: () {
+            // Attiva swap mode: questo task diventa la source
+            context.read<SolverState>().setSwapSource(task);
+          },
+          child: const LabelIcon(
+            Icons.swap_horiz_rounded,
+            "Scambia date con...",
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildDragGhost(GanttCellLayout cell, double colWidth) {
-    // For single or day selection, show the horizontal block
-    // For cross-day, show a stack or a summary chip
-    if (_selectionScope == SelectionScope.cross) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primary,
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 10)],
+  Future<void> _pickStartDate(
+    BuildContext context,
+    TaskModel task,
+    DateTime date,
+  ) async {
+    final dataState = context.read<DataState>();
+    final solverState = context.read<SolverState>();
+
+    DateTime initialDate;
+    if (task.startDateUserJ != null) {
+      initialDate = DateTime.parse(task.startDateUserJ!);
+    } else {
+      final firstEntry = solverState.schedule
+          ?.where((entry) => entry.taskId == task.id)
+          .reduce((firstEntry, secondEntry) => firstEntry.date.isBefore(secondEntry.date) ? firstEntry : secondEntry);
+      initialDate = firstEntry?.date ?? date;
+    }
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+      helpText: "Seleziona Data Inizio per ${task.id.formattedTaskId}",
+    );
+
+    if (!context.mounted) return;
+
+    if (picked != null) {
+      dataState.updateTaskProperty(
+        task.id,
+        (t) => t.copyWith(
+          startDateUserJ: picked.toIso8601String().split('T')[0],
+          isFixed: true,
+          isManualModification: true,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.layers_outlined, color: Colors.white, size: 18),
-            const SizedBox(width: 8),
-            Text(
-              "${cell.taskId} (${_selectedCells.length} blocchi)",
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
+      );
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            "Cantiere ${task.id} fissato per iniziare il ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
+          ),
+          backgroundColor: Colors.orange[800],
+          duration: const Duration(seconds: 4),
         ),
       );
     }
-
-    // Day or Single: show the task content itself
-    return SizedBox(
-      width: cell.spanCols * colWidth,
-      height: rowHeight,
-      child: _wrapWithSelection(
-        child: buildTaskCell(cell, colWidth, rowHeight),
-        isSelected: true,
-      ),
-    );
   }
 
-  Widget _wrapWithSelection({required Widget child, required bool isSelected}) {
-    if (!isSelected) return child;
-    final highlightColor = Theme.of(context).colorScheme.secondary;
+  Future<void> _pickDueDate(
+    BuildContext context,
+    TaskModel task,
+    DateTime date,
+  ) async {
+    final dataState = context.read<DataState>();
+
+    DateTime initialDate = task.dueDate != null
+        ? DateTime.parse(task.dueDate!)
+        : date;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+      helpText: "Seleziona Scadenza per ${task.id.formattedTaskId}",
+    );
+
+    if (!context.mounted) return;
+
+    if (picked != null) {
+      dataState.updateTaskProperty(
+        task.id,
+        (t) => t.copyWith(
+          dueDate: picked.toIso8601String().split('T')[0],
+          isManualModification: true,
+        ),
+      );
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            "Scadenza cantiere ${task.id} impostata al ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
+          ),
+          backgroundColor: Colors.orange[800],
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
+  }
+
+  List<TaskModel> _getUnplannedTasks(BuildContext context) {
+    final data = context.read<DataState>();
+    final solver = context.read<SolverState>();
+    if (!data.isDataLoaded) return [];
+    return data.tasks
+        .where(
+          (task) => task.oreTot > 0 && solver.getPianificate(task.id) == 0.0,
+        )
+        .toList();
+  }
+
+  Widget _buildWipPanel(BuildContext context, List<TaskModel> unplannedTasks) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Container(
       decoration: BoxDecoration(
-        border: Border.all(color: highlightColor, width: 2.5),
-        borderRadius: BorderRadius.circular(6),
+        color: colorScheme.surface,
+        border: Border(
+          top: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.5),
+            width: 1.0,
+          ),
+        ),
       ),
-      child: child,
-    );
-  }
-
-  Widget buildTaskCell(
-    GanttCellLayout cell,
-    double colWidth,
-    double rowHeight, {
-    VoidCallback? onCellSelected,
-    VoidCallback? onBlockSelected,
-    VoidCallback? onBlockCrossSelected,
-  }) {
-    final dayLayout = widget
-        .layout
-        .days[widget.layout.days.indexWhere((d) => d.cells.contains(cell))];
-    return GanttTaskTooltip(
-      taskId: cell.taskId!,
-      date: dayLayout.date,
-      dayHours: cell.hours ?? 0,
-      dayTechs: cell.spanCols,
-      child: TaskCellContent(
-        cell: cell,
-        date: dayLayout.date,
-        colWidth: colWidth,
-        rowHeight: rowHeight,
-        onCellSelected: onCellSelected,
-        onBlockSelected: onBlockSelected,
-        onBlockCrossSelected: onBlockCrossSelected,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Material(
+            color: colorScheme.surfaceContainerLow,
+            child: InkWell(
+              onTap: () {
+                setState(() {
+                  _isWipExpanded = !_isWipExpanded;
+                });
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.pending_actions_rounded,
+                      color: colorScheme.primary,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      "Cantieri Non Pianificati (WIP)",
+                      style: TextStyle(
+                        fontFamily: 'Neuropol',
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.onSurface,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.primary.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: colorScheme.primary.withValues(alpha: 0.15),
+                        ),
+                      ),
+                      child: Text(
+                        "${unplannedTasks.length}",
+                        style: TextStyle(
+                          color: colorScheme.primary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      _isWipExpanded ? "Nascondi" : "Mostra",
+                      style: TextStyle(
+                        fontFamily: 'Outfit',
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    RotationTransition(
+                      turns: AlwaysStoppedAnimation(_isWipExpanded ? 0.5 : 0.0),
+                      child: Icon(
+                        Icons.keyboard_arrow_up_rounded,
+                        color: colorScheme.onSurfaceVariant,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeInOut,
+            child: Container(
+              height: _isWipExpanded ? 135.0 : 0.0,
+              width: double.infinity,
+              color: colorScheme.surface,
+              child: _isWipExpanded
+                  ? Listener(
+                      onPointerSignal: (pointerSignal) {
+                        if (pointerSignal is PointerScrollEvent) {
+                          final double delta = pointerSignal.scrollDelta.dy;
+                          if (delta != 0) {
+                            final double newOffset = (_wipScrollController.offset + delta).clamp(
+                              0.0,
+                              _wipScrollController.position.maxScrollExtent,
+                            );
+                            _wipScrollController.jumpTo(newOffset);
+                          }
+                        }
+                      },
+                      child: Scrollbar(
+                        controller: _wipScrollController,
+                        thumbVisibility: true,
+                        trackVisibility: true,
+                        child: ListView.builder(
+                          controller: _wipScrollController,
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20), // Spazio per la scrollbar al fondo
+                          itemCount: unplannedTasks.length,
+                          itemBuilder: (context, index) {
+                            final task = unplannedTasks[index];
+                            final Color priorityColor = task.priorita <= 3
+                                ? const Color(0xFF0288D1)
+                                : task.priorita <= 6
+                                ? const Color(0xFFFFA000)
+                                : const Color(0xFFD32F2F);
+                            return _WipTaskCard(
+                              task: task,
+                              priorityColor: priorityColor,
+                              colorScheme: colorScheme,
+                              onTap: () {
+                                final solver = context.read<SolverState>();
+                                solver.setSelectedTask(task.id);
+                                scaffoldKey.currentState?.openEndDrawer();
+                                AppLogger.trace(
+                                  'GANTT',
+                                  '[WIP_CARD_CLICK] taskId=${task.id} opened_drawer=true',
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
+class _WipTaskCard extends StatefulWidget {
+  final TaskModel task;
+  final Color priorityColor;
+  final ColorScheme colorScheme;
+  final VoidCallback onTap;
+
+  const _WipTaskCard({
+    required this.task,
+    required this.priorityColor,
+    required this.colorScheme,
+    required this.onTap,
+  });
+
+  @override
+  State<_WipTaskCard> createState() => _WipTaskCardState();
+}
+
+class _WipTaskCardState extends State<_WipTaskCard> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
+    final colorScheme = widget.colorScheme;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        width: 220,
+        margin: const EdgeInsets.only(right: 12),
+        decoration: BoxDecoration(
+          color: colorScheme.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: _isHovered
+                ? colorScheme.primary.withValues(alpha: 0.5)
+                : colorScheme.outlineVariant.withValues(alpha: 0.7),
+            width: _isHovered ? 1.5 : 1.0,
+          ),
+          boxShadow: _isHovered
+              ? [
+                  BoxShadow(
+                    color: colorScheme.shadow.withValues(alpha: 0.05),
+                    blurRadius: 8,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : null,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Material(
+            color: Colors.transparent,
+            child: GestureDetector(
+              onSecondaryTapDown: (details) {
+                _showWipContextMenu(context, details.globalPosition);
+              },
+              child: InkWell(
+                onTap: widget.onTap,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: 5,
+                      child: Container(color: widget.priorityColor),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  task.id,
+                                  style: const TextStyle(
+                                    fontFamily: 'Outfit',
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: -0.2,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 14,
+                                color: colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.6,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Spacer(),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.access_time_rounded,
+                                size: 13,
+                                color: colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.7,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                "${task.hours.toStringAsFixed(1)} h richieste",
+                                style: TextStyle(
+                                  fontFamily: 'Outfit',
+                                  fontSize: 12,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.calendar_today_rounded,
+                                size: 13,
+                                color: colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.7,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  task.dueDate != null
+                                      ? "Scadenza: ${task.dueDate}"
+                                      : "Nessuna scadenza",
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    fontSize: 11,
+                                    color: colorScheme.onSurfaceVariant
+                                        .withValues(alpha: 0.8),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _areVectorsCompatible(List<int>? a, List<int>? b) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    return const ListEquality<int>().equals(a, b);
+  }
+
+  void _showWipContextMenu(BuildContext context, Offset position) {
+    final solver = context.read<SolverState>();
+    final task = widget.task;
+    final swapSource = solver.swapSource;
+    final bool isSwapActive = swapSource != null;
+    final bool isCompatible = isSwapActive &&
+        _areVectorsCompatible(swapSource.customVector, task.customVector) &&
+        swapSource.id != task.id;
+
+    showMenu(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: <PopupMenuEntry<dynamic>>[
+        if (isSwapActive) ...[
+          PopupMenuItem(
+            enabled: isCompatible,
+            onTap: () {
+              if (isCompatible) {
+                final swapped = solver.executeSwap(task);
+                if (swapped) {
+                  AppLogger.info(
+                    'GANTT',
+                    '[SWAP_DONE_WIP] source=${swapSource.id} target=${task.id}',
+                  );
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Date scambiate: ${swapSource.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
+                      ),
+                    ),
+                  );
+                }
+              }
+            },
+            child: LabelIcon(
+              Icons.swap_horiz_rounded,
+              isCompatible
+                  ? "Completa scambio con ${swapSource.id.formattedTaskId}"
+                  : "Non compatibile con ${swapSource.id.formattedTaskId}",
+            ),
+          ),
+          PopupMenuItem(
+            onTap: () {
+              solver.setSwapSource(null);
+            },
+            child: const LabelIcon(
+              Icons.close_rounded,
+              "Annulla modalità scambio",
+            ),
+          ),
+          const PopupMenuDivider(),
+        ],
+        PopupMenuItem(
+          onTap: () {
+            solver.setSwapSource(task);
+          },
+          child: const LabelIcon(
+            Icons.swap_horiz_rounded,
+            "Scambia date con...",
+          ),
+        ),
+      ],
+    );
+  }
+}

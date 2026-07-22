@@ -111,6 +111,64 @@ class AppTheme {
         ),
       ),
       scaffoldBackgroundColor: colorScheme.surface,
+      extensions: const <ThemeExtension<dynamic>>[
+        GanttThemeColors(
+          weekendBg: Color(0xFFE2E8F0),
+          alternateRowEven: Color(0xFFF8F8F8),
+          alternateRowOdd: Color(0xFFF2F2F2),
+          warningSem: Color(0xFFE65100),
+          companyClose: Color(0xFFCBD5E1),
+        ),
+      ],
+    );
+  }
+}
+
+class GanttThemeColors extends ThemeExtension<GanttThemeColors> {
+  final Color weekendBg;
+  final Color alternateRowEven;
+  final Color alternateRowOdd;
+  final Color warningSem;
+  final Color companyClose;
+
+  const GanttThemeColors({
+    required this.weekendBg,
+    required this.alternateRowEven,
+    required this.alternateRowOdd,
+    required this.warningSem,
+    required this.companyClose,
+  });
+
+  @override
+  GanttThemeColors copyWith({
+    Color? weekendBg,
+    Color? alternateRowEven,
+    Color? alternateRowOdd,
+    Color? warningSem,
+    Color? companyClose,
+  }) {
+    return GanttThemeColors(
+      weekendBg: weekendBg ?? this.weekendBg,
+      alternateRowEven: alternateRowEven ?? this.alternateRowEven,
+      alternateRowOdd: alternateRowOdd ?? this.alternateRowOdd,
+      warningSem: warningSem ?? this.warningSem,
+      companyClose: companyClose ?? this.companyClose,
+    );
+  }
+
+  @override
+  GanttThemeColors lerp(ThemeExtension<GanttThemeColors>? other, double t) {
+    if (other is! GanttThemeColors) return this;
+    return GanttThemeColors(
+      weekendBg: Color.lerp(weekendBg, other.weekendBg, t)!,
+      alternateRowEven: Color.lerp(
+        alternateRowEven,
+        other.alternateRowEven,
+        t,
+      )!,
+      alternateRowOdd: Color.lerp(alternateRowOdd, other.alternateRowOdd, t)!,
+      warningSem: Color.lerp(warningSem, other.warningSem, t)!,
+      companyClose: Color.lerp(companyClose, other.companyClose, t)!,
     );
   }
 }
@@ -119,74 +177,64 @@ abstract class PlanningColors {
   /// Set di 50 colori scuri ottimizzati per contrasto > 4.5:1 su #FEFEFE.
   /// Da utilizzare per bordi, testi o come background di elementi con testo interno bianco (#FFFFFF).
   static const List<Color> highContrastPalette = [
-    // Iterazione 0 (Rosso, Blu, Verde, Viola, Arancio)
-    Color(0xFF8B0000),
-    Color(0xFF00008B),
-    Color(0xFF004D40),
-    Color(0xFF4A148C),
-    Color(0xFFE65100),
-
-    // Iterazione 1
-    Color(0xFF900C3F),
-    Color(0xFF0D47A1),
-    Color(0xFF1B5E20),
-    Color(0xFF311B92),
-    Color(0xFFBF360C),
-
-    // Iterazione 2
-    Color(0xFF7B241C),
-    Color(0xFF01579B),
-    Color(0xFF006400),
-    Color(0xFF4A235A),
-    Color(0xFF3E2723),
-
-    // Iterazione 3
-    Color(0xFF943126),
-    Color(0xFF154360),
-    Color(0xFF0B5345),
-    Color(0xFF5B2C6F),
-    Color(0xFF4E342E),
-
-    // Iterazione 4
-    Color(0xFFC70039),
-    Color(0xFF1A5276),
-    Color(0xFF145A32),
-    Color(0xFF512E5F),
-    Color(0xFF8B4513),
-
-    // Iterazione 5
-    Color(0xFF581845),
-    Color(0xFF1A237E),
-    Color(0xFF0E6251),
-    Color(0xFF633974),
-    Color(0xFF212121),
-
-    // Iterazione 6
-    Color(0xFFA52A2A),
-    Color(0xFF191970),
-    Color(0xFF0E6655),
-    Color(0xFF880E4F),
-    Color(0xFF263238),
-
-    // Iterazione 7
-    Color(0xFF800000),
-    Color(0xFF000080),
-    Color(0xFF186A3B),
-    Color(0xFF6A1B9A),
-    Color(0xFF37474F),
-
-    // Iterazione 8
-    Color(0xFF641E16),
-    Color(0xFF1B4F72),
-    Color(0xFF33691E),
-    Color(0xFF4527A0),
-    Color(0xFF1C2833),
-
-    // Iterazione 9
-    Color(0xFF78281F),
-    Color(0xFF21618C),
-    Color(0xFF1D8348),
-    Color(0xFFAD1457),
-    Color(0xFF212F3D),
+    // --- CICLO 1: I 10 Saturation Masters (Massimo contrasto con il bianco, tonalità pure) ---
+    Color(0xFFB71C1C), // Rosso scuro profondo
+    Color(0xFF0D47A1), // Blu Navy elettrico
+    Color(0xFF1B5E20), // Verde foresta saturo
+    Color(0xFF4A148C), // Viola imperiale scuro
+    Color(0xFFE65100), // Arancio bruciato iper-saturo
+    Color(0xFF006064), // Teal/Ottanio profondo
+    Color(0xFF880E4F), // Magenta scuro / Rubino
+    Color(
+      0xFFF57F17,
+    ), // Ambra scura (Il giallo più chiaro permesso per testo bianco)
+    Color(0xFF2E7D32), // Verde smeraldo carico
+    Color(0xFF5D4037), // Marrone cioccolato saturo
+    // --- CICLO 2: Rotazione HSL intermedia (Saturi ma a bassa luminosità) ---
+    Color(0xFFC62828), // Rosso mattone vivo
+    Color(0xFF1565C0), // Blu cobalto
+    Color(0xFF004D40), // Verde pino scuro
+    Color(0xFF6A1B9A), // Melanzana elettrico
+    Color(0xFFD84315), // Ruggine / Arancio scuro
+    Color(0xFF00838F), // Petrolio vivo scuro
+    Color(0xFFAD1457), // Lampone intenso
+    Color(0xFFEF6C00), // Mandarino carico
+    Color(0xFF37474F), // Grigio ardesia scuro (Neutro ad alto contrasto)
+    Color(0xFF4E342E), // Terra di siena bruciata
+    // --- CICLO 3: Tonalità "Jewel" (Colori gioiello, ricchi e scuri) ---
+    Color(0xFF8E0000), // Sangue scuro
+    Color(0xFF002F6C), // Blu notte saturo
+    Color(0xFF003300), // Verde tinto scuro
+    Color(0xFF311B92), // Indaco profondo
+    Color(0xFFBF360C), // Rosso fuoco scuro
+    Color(0xFF004349), // Abisso oceanico
+    Color(0xFF70003C), // Prugna carico
+    Color(0xFF9E9D24), // Oliva acido scuro
+    Color(0xFF1B5E20), // Verde cacciatore
+    Color(0xFF3E2723), // Caffè espresso
+    // --- CICLO 4: Variazioni cromatiche sfasate (Per evitare collisioni) ---
+    Color(
+      0xFFD32F2F,
+    ), // Rosso vivo limite (Massima luminosità per testo bianco)
+    Color(0xFF1976D2), // Blu reale
+    Color(0xFF388E3C), // Verde prato scuro
+    Color(0xFF7B1FA2), // Purple vivido scuro
+    Color(0xFFF57C00), // Arancio scuro puro
+    Color(0xFF00796B), // Verde giada scuro
+    Color(0xFFC2185B), // Fucsia scuro
+    Color(0xFFE64A19), // Terracotta saturo
+    Color(0xFF558B2F), // Verde militare saturo
+    Color(0xFF212121), // Grafite scuro
+    // --- CICLO 5: Rifiniture scure (Massima distanza sequenziale dai duplicati) ---
+    Color(0xFF990000), // Cremisi scuro
+    Color(0xFF0A369D), // Blu oltremare profondo
+    Color(0xFF005A36), // Verde veronese scuro
+    Color(0xFF512E5F), // Porpora scuro
+    Color(0xFFC34A00), // Zucca scuro
+    Color(0xFF005452), // Lichene scuro
+    Color(0xFF900C3F), // Amaranto scuro
+    Color(0xFFB58900), // Oro vecchio / Senape scuro
+    Color(0xFF43A047), // Verde foglia (Variazione scura)
+    Color(0xFF1A237E), // Blu scuro elettrico
   ];
 }

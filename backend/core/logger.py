@@ -1,34 +1,46 @@
 import logging
 import sys
+import threading
 from typing import Any
+
+_replaced_count = 0
+_lock = threading.Lock()
+
+def get_replaced_count():
+    global _replaced_count
+    with _lock:
+        return _replaced_count
+
+def increment_replaced_count(n):
+    global _replaced_count
+    with _lock:
+        _replaced_count += n
+
+class AsciiSafeFormatter(logging.Formatter):
+    def format(self, record):
+        formatted = super().format(record)
+        non_ascii = sum(1 for c in formatted if ord(c) > 127)
+        if non_ascii > 0:
+            increment_replaced_count(non_ascii)
+        return formatted.encode('ascii', errors='replace').decode('ascii')
 
 def get_logger(module: str) -> Any:
     """
     Restituisce un logger configurato per il modulo specificato.
     Formato: [LEVEL][MODULE] messaggio
-    
-    Uso:
-        from core.logger import get_logger
-        logger = get_logger('SOLVER')
-        logger.info('Job avviato')   → [INFO][SOLVER] Job avviato
     """
-    # Ottieni il logger base
     base_logger = logging.getLogger(f'acplanner.{module.lower()}')
     
     if not base_logger.handlers:
         handler = logging.StreamHandler(sys.stdout)
-        # Il formatter userà 'module_tag' che iniettiamo tramite LoggerAdapter
-        formatter = logging.Formatter(
+        formatter = AsciiSafeFormatter(
             fmt='[%(levelname)s][%(module_tag)s] %(message)s',
             datefmt='%H:%M:%S'
         )
         handler.setFormatter(formatter)
         base_logger.addHandler(handler)
-        # Evita che il log venga propagato al root logger se ha già un handler
-        # così non duplichiamo i log se il root è configurato
         base_logger.propagate = False
     
-    # Aggiungi il tag del modulo come extra di default tramite LoggerAdapter
     return logging.LoggerAdapter(
         base_logger,
         {'module_tag': module.upper()}
@@ -39,13 +51,18 @@ def configure_root_logger(level: int = logging.INFO) -> None:
     Configura il logger root dell'applicazione.
     Chiamare una volta sola in main.py all'avvio.
     """
-    logging.basicConfig(
-        level=level,
-        format='[%(levelname)s][%(name)s] %(message)s',
-        stream=sys.stdout,
-        force=True
+    root = logging.getLogger()
+    root.setLevel(level)
+    root.handlers = []
+    
+    handler = logging.StreamHandler(sys.stdout)
+    formatter = AsciiSafeFormatter(
+        fmt='[%(levelname)s][%(name)s] %(message)s',
+        datefmt='%H:%M:%S'
     )
-    # Silenzia librerie rumorose
+    handler.setFormatter(formatter)
+    root.addHandler(handler)
+
     logging.getLogger('uvicorn.access').setLevel(logging.WARNING)
     logging.getLogger('uvicorn.error').setLevel(logging.WARNING)
     logging.getLogger('fastapi').setLevel(logging.WARNING)

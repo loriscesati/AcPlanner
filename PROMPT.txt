@@ -1,0 +1,179 @@
+PROMPT 1.1:
+I am in Planning Mode. Since this is an analysis and audit task, I will first research the codebase to identify duplicate and legacy names, build an implementation plan if necessary, but wait, is this request investigatory/audit in nature?
+Let's review the "When to Plan" rules:
+- **When NOT to plan**: "Is investigatory in nature, for example: 'explain how X works', 'where do we do Y?', 'why did Z happen?'"
+- "Crea un file audit_dead_code.md..." is a request to document/analyze the codebase.
+Let's first look at the directory structure to understand what language(s) and structure we are dealing with. I will list the contents of the workspace directory.
+
+Listed directory AcPlanner
+Listed directory backend
+Listed directory core
+Listed directory solver
+Listed directory services
+Listed directory lib
+Ran command: `Get-ChildItem -Recurse -File -Include *.py, *.dart`
+Used tool: list_permissions
+Listed directory core
+Listed directory models
+Listed directory screens
+Listed directory services
+Listed directory state
+Listed directory widgets
+Listed directory dialogs
+Listed directory gantt
+Listed directory panels
+Listed directory shared
+Listed directory sidebar
+Searched for "model_builder"
+Searched for "model_builder"
+Searched for "model_builder_2"
+Searched for "objective_builder"
+Searched for "objective_builder_2"
+Viewed audit_builders.py:1-100
+Ran command: `git status`
+Searched for "class "
+Searched for "_v2"
+Searched for "_legacy"
+Searched for "_old"
+Searched for "_v2"
+Searched for "_legacy"
+Searched for "_old"
+Viewed utils.py:1-100
+Viewed utils.py:101-173
+Searched for "TaskWorkProfile"
+Viewed preprocessor.py:1-25
+Viewed models.py:50-60
+Searched for "calculate_task_work_profile"
+Searched for "get_work_profile"
+Viewed models.py:20-52
+Viewed models.py:92-120
+Viewed test_import_all.py:1-22
+Searched for "import "
+Viewed regression_tests.py:1-60
+Searched for "V2"
+Searched for "projects_panel.dart"
+Searched for "class "
+Searched for "class SectionHeader"
+Searched for "class "
+Searched for "_generate_infeasibility_hints"
+Viewed solver.py:430-480
+Viewed main.py:15-60
+Viewed audit_solver.py:1-85
+Viewed audit_cpsat_vars.py:1-100
+Listed directory test
+Edited audit_dead_code.md
+
+Ho analizzato l'intero repository **AcPlanner** per individuare elementi duplicati, obsoleti (es. con suffissi `_v2`, `_legacy`, `_old`) o file ridondanti. 
+
+Ho creato il report dettagliato in [audit_dead_code.md](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/audit_dead_code.md).
+
+### Sintesi delle Scoperte Principali:
+1. **File Duplicati e Inutilizzati (Dead Code)**:
+   * [model_builder_2.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/model_builder_2.py) (e la sua classe `ModelBuilder` a riga 8) è **inutilizzato**. Il codice di produzione importa ed esegue solo [model_builder.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/model_builder.py).
+   * [objective_builder_2.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/objective_builder_2.py) (e la sua classe `ObjectiveBuilder` a riga 8) è anch'esso **inutilizzato** in favore della versione standard.
+
+2. **Metodi e Funzioni con suffissi `_v2` / `_legacy`**:
+   * **`_generate_infeasibility_hints`**: La versione originaria in [solver.py:L432](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/solver.py#L432) è **inutilizzata** a runtime, poiché viene sovrascritta con un Monkey Patch all'avvio ([main.py:L91](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/main.py#L91)) utilizzando la funzione aggiornata `_generate_infeasibility_hints_v2` definita in [main.py:L22](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/main.py#L22).
+   * **`handle_legacy_settings`** ([models.py:L28](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/models.py#L28)) e **`handle_legacy_task_fields`** ([models.py:L108](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/models.py#L108)) sono validatori Pydantic **utilizzati attivamente** per ripulire e convertire strutture dati inviate da vecchie versioni del frontend.
+
+3. **Strutture Dati Parallelizzate**:
+   * **`TaskWorkProfile`** ([models.py:L53](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/models.py#L53)) e **`TaskWorkProfileV2`** ([preprocessor.py:L8](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/preprocessor.py#L8)) coesistono ed entrambi sono **utilizzati** per contesti diversi (il primo per i calcoli tradizionali/fallback e il secondo con campi aggiuntivi per la logica di compressione del preprocessore V2).
+
+
+PROMPT 1.2
+Searched for "span_cal"
+Searched for "is_started"
+Viewed objective_builder.py:40-65
+Viewed audit_output_utf8.txt:1-150
+Searched for "task_is_started"
+Searched for "task_is_started"
+Viewed audit_output_utf8.txt:150-201
+Searched for "request.settings."
+Viewed models.py:1-30
+Searched for "weights"
+Viewed objective_builder.py:1-117
+Searched for "weight_"
+Searched for "weight_"
+Viewed planner_models.dart:480-520
+Viewed planner_models.dart:521-580
+Viewed planner_models.dart:581-650
+Viewed app_config_state.dart:1-100
+Searched for "weight_"
+Viewed solver_state.dart:420-460
+Searched for "threshold_completion_threshold"
+Searched for "ended_after_w"
+Searched for "dummy_tech"
+Searched for "int_A"
+Searched for "enable_saturday"
+Searched for "Saturday"
+Searched for "Saturday"
+Searched for "is_frag"
+Searched for "ndays"
+Viewed model_builder.py:1-100
+Viewed model_builder.py:101-200
+Viewed config.py:1-21
+Searched for "settings."
+Searched for "NUM_SEARCH_WORKERS"
+Searched for "GLOBAL_SYMMETRY_BREAKING"
+Edited audit_orphans.md
+
+Ho completato la ricerca e l'audit dei riferimenti orfani (variabili di configurazione legacy e parametri non più supportati o non usati). 
+
+Ho creato il report dettagliato in [audit_orphans.md](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/audit_orphans.md).
+
+### Sintesi delle Scoperte Principali:
+1. **Configurazioni orfane lato Frontend (Dart)**:
+   * Nel file [solver_state.dart:L430](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/state/solver_state.dart#L430), all'interno del metodo `_getOptimizationSettings()`, ci sono **15 parametri di peso legacy** (es. `weight_completion_bonus`, `weight_is_started_bonus`, ecc.) che vengono ancora impacchettati e inviati nella chiamata API. Il backend li scarta del tutto a livello di validazione.
+   * Nel file [planner_models.dart](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/models/planner_models.dart#L480-L650), la UI definisce metadati (`SolverParameterMetadata`) per visualizzare slider di configurazione per questi medesimi parametri legacy. Modificarli non ha alcun effetto reale sui risultati.
+
+2. **Parametri orfani lato Backend (Python)**:
+   * **`threshold_completion_threshold`** ([models.py:L25](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/models.py#L25)): è definita nel modello Pydantic `GlobalSettings` ma non viene referenziata nel solver.
+   * **`NUM_SEARCH_WORKERS`** e **`GLOBAL_SYMMETRY_BREAKING`** ([config.py:L17-L18](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/config.py#L17-L18)): sono definite nei settings statici dell'applicazione ma non vengono mai usate per inizializzare o configurare CP-SAT.
+
+PROMPT 2.1
+Searched for "model_builder_2"
+
+Il primo file elencato in `audit_dead_code.md` è **`model_builder_2.py`** ([backend/core/solver/model_builder_2.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/model_builder_2.py)).
+
+### Analisi delle invocazioni
+Ho scansionato l'intero progetto alla ricerca di riferimenti a `model_builder_2` o a importazioni della classe `ModelBuilder` da tale file. Non ci sono importazioni attive (il file principale [solver.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/solver.py) importa `ModelBuilder` da `core.solver.model_builder`).
+
+Pertanto, il file è completamente **non invocato**.
+
+---
+
+### Prompt di Eliminazione (per la rimozione sicura)
+Di seguito è riportato il prompt/procedura di eliminazione del file:
+
+```markdown
+### TASK: Rimozione File Obsoleto `model_builder_2.py`
+
+**Obiettivo**: Rimuovere in sicurezza il file ridondante `model_builder_2.py` per ripulire la codebase, assicurando che non rimangano riferimenti orfani.
+
+**Azioni richieste**:
+1. **Eliminazione File**:
+   * Eliminare il file [model_builder_2.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/model_builder_2.py).
+   
+2. **Aggiornamento Riferimenti/Documenti**:
+   * Rimuovere la riga di documentazione/audit in [audit_dead_code.md](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/audit_dead_code.md#L9-L14) che faceva riferimento a questo file.
+
+3. **Verifica**:
+   * Eseguire lo script [test_import_all.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/test_import_all.py) o i test di regressione per confermare che l'applicazione continui ad avviarsi ed eseguire correttamente senza dipendenze mancanti.
+```
+
+PROMPT 2.2
+Viewed audit_dead_code.md:3-20
+Viewed context.py:1-77
+Searched for "span_vars"
+Viewed main.py:1-30
+Edited context.py
+
+Ho effettuato la verifica richiesta per ripulire la codebase da importazioni obsolete e "monconi" in memoria relativi ai file rimossi (`model_builder_2.py`, `objective_builder_2.py`):
+
+1. **Riferimenti Incrociati ai File Eliminati**: 
+   * Ho eseguito una ricerca globale nel progetto e confermo che **non esistono import o riferimenti residui** a moduli o classi provenienti da `model_builder_2.py` o `objective_builder_2.py` in file attivi come `main.py`, `solver.py`, o nei test.
+
+2. **Pulizia delle Dipendenze residue in `context.py`**:
+   * All'interno di [context.py](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/backend/core/solver/context.py#L29), ho individuato e rimosso con successo il dizionario orfano `self.span_vars: Dict[int, cp_model.IntVar] = {}`. Questa variabile faceva parte della vecchia logica del calcolo dello span solare ed era rimasta come moncone inutilizzato in `SolverContext`. 
+
+Ora il backend è snello e privo di riferimenti orfani in memoria per queste componenti.

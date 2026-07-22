@@ -1,21 +1,24 @@
 import 'package:flutter/material.dart';
 import '../../models/planner_models.dart';
-import '../../state/data_state.dart';
+import '../shared/dialog_frame.dart';
 
 class CalendarDayTile extends StatefulWidget {
   final DateTime day;
   final DayCapacityModifiers? modifier;
-  final DataState data;
   final CalendarTag? activeTag;
   final double cellHeight;
+  final Function(DateTime day, CalendarTag tag, bool isIncrement)
+  onModifierChanged;
+  final Function(DateTime day, OvertimeConfig? config) onOvertimeChanged;
 
   const CalendarDayTile({
     super.key,
     required this.day,
     this.modifier,
-    required this.data,
     this.activeTag,
     required this.cellHeight,
+    required this.onModifierChanged,
+    required this.onOvertimeChanged,
   });
 
   @override
@@ -79,11 +82,14 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
           if (event.buttons == 1) {
             // Click SINISTRO -> Incrementa
             if (widget.activeTag == CalendarTag.straordinario) {
-              final isEligible = isWeekend || (widget.modifier?.chiusuraAziendale ?? false);
+              final isEligible =
+                  isWeekend || (widget.modifier?.chiusuraAziendale ?? false);
               if (!isEligible) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text("Lo straordinario è disponibile solo nei giorni di chiusura o nel weekend."),
+                    content: Text(
+                      "Lo straordinario è disponibile solo nei giorni di chiusura o nel weekend.",
+                    ),
                     duration: Duration(seconds: 2),
                   ),
                 );
@@ -91,19 +97,22 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
               }
               _showOvertimeDialog(context);
             } else {
-              widget.data.updateModifier(widget.day, widget.activeTag!, true);
+              widget.onModifierChanged(widget.day, widget.activeTag!, true);
             }
           } else if (event.buttons == 2) {
             // Click DESTRO -> Decrementa / Rimuovi Straordinario
             if (widget.activeTag == CalendarTag.straordinario) {
               if (widget.modifier?.straordinario != null) {
-                widget.data.updateOvertime(widget.day, null);
+                widget.onOvertimeChanged(widget.day, null);
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text("Straordinario rimosso"), duration: Duration(seconds: 1)),
+                  const SnackBar(
+                    content: Text("Straordinario rimosso"),
+                    duration: Duration(seconds: 1),
+                  ),
                 );
               }
             } else {
-              widget.data.updateModifier(widget.day, widget.activeTag!, false);
+              widget.onModifierChanged(widget.day, widget.activeTag!, false);
             }
           }
         },
@@ -128,7 +137,8 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
                       fontFamily: 'Neuropol',
                       fontSize: fontSize, // Font scalato
                       fontWeight: FontWeight.normal,
-                      color: isWeekend &&
+                      color:
+                          isWeekend &&
                               (widget.modifier == null ||
                                   !widget.modifier!.chiusuraAziendale)
                           ? colorScheme.onSurfaceVariant.withValues(alpha: 0.5)
@@ -146,7 +156,10 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (widget.modifier!.straordinario != null)
-                        _buildOvertimeBadge(widget.modifier!.straordinario!, dotSize),
+                        _buildOvertimeBadge(
+                          widget.modifier!.straordinario!,
+                          dotSize,
+                        ),
                       const SizedBox(height: 2),
                       Wrap(
                         alignment: WrapAlignment.center,
@@ -170,11 +183,18 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
     void addDots(int count, Color color) {
       for (int i = 0; i < count; i++) {
         if (dots.length >= 6) {
-          dots.add(Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text("×${count - i}",
-                style: TextStyle(fontSize: dotSize * 0.9, fontWeight: FontWeight.bold)),
-          ));
+          dots.add(
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                "×${count - i}",
+                style: TextStyle(
+                  fontSize: dotSize * 0.9,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          );
           return;
         }
         dots.add(_buildMiniDot(color, dotSize));
@@ -193,10 +213,7 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: color,
-      ),
+      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
     );
   }
 
@@ -214,7 +231,10 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
           Container(
             width: dotSize * 0.8,
             height: dotSize * 0.8,
-            decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.amber),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.amber,
+            ),
           ),
           const SizedBox(width: 4),
           Text(
@@ -233,59 +253,76 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
   void _showOvertimeDialog(BuildContext context) {
     final currentConfig = widget.modifier?.straordinario ?? OvertimeConfig();
     int numTecnici = currentConfig.numTecnici;
-    bool mezzaGiornata = currentConfig.mezzaGiornata;
 
-    showDialog(
+    AppDialog.show(
       context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text("Configura Straordinario", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SwitchListTile(
-                    title: const Text("Mezza giornata"),
-                    value: mezzaGiornata,
-                    onChanged: (v) => setDialogState(() => mezzaGiornata = v),
-                  ),
-                  const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text("Numero tecnici:"),
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.remove_circle_outline),
-                            onPressed: numTecnici > 1 ? () => setDialogState(() => numTecnici--) : null,
+      child: StatefulBuilder(
+        builder: (context, setDialogState) {
+          return BaseDialogFrame(
+            width: 440,
+            onClose: () => Navigator.pop(context),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "Configura Straordinario",
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text("Numero tecnici:"),
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: numTecnici > 1
+                              ? () => setDialogState(() => numTecnici--)
+                              : null,
+                        ),
+                        Text(
+                          numTecnici.toString(),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: () => setDialogState(() => numTecnici++),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text("Annulla"),
+                    ),
+                    const SizedBox(width: 12),
+                    ElevatedButton(
+                      onPressed: () {
+                        widget.onOvertimeChanged(
+                          widget.day,
+                          OvertimeConfig(
+                            numTecnici: numTecnici,
+                            mezzaGiornata: false,
                           ),
-                          Text(numTecnici.toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
-                          IconButton(
-                            icon: const Icon(Icons.add_circle_outline),
-                            onPressed: () => setDialogState(() => numTecnici++),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text("Annulla")),
-                ElevatedButton(
-                  onPressed: () {
-                    widget.data.updateOvertime(widget.day, OvertimeConfig(numTecnici: numTecnici, mezzaGiornata: mezzaGiornata));
-                    Navigator.pop(context);
-                  },
-                  child: const Text("Conferma"),
+                        );
+                        Navigator.pop(context);
+                      },
+                      child: const Text("Conferma"),
+                    ),
+                  ],
                 ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          );
+        },
+      ),
     );
   }
 }

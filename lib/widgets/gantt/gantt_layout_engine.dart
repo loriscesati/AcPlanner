@@ -1,6 +1,6 @@
-import '../../core/app_logger.dart';
 import '../../models/planner_models.dart';
 import '../../core/date_utils.dart';
+import 'package:collection/collection.dart';
 
 /// Modello per le assenze iniettate dal frontend.
 class AbsenceCell {
@@ -23,55 +23,71 @@ enum GanttCellType {
 
 class GanttCellLayout {
   final int colIndex;
-  final int spanCols;
   final GanttCellType type;
   final String? taskId;
   final double? hours;
   final String? techId;
   final String? absenceLabel;
   final String? errorMsg;
-  final bool isFirstDay;
-  final bool isLastDay;
-  final bool showCompletionBorder;
+  final bool hasTop;
+  final bool hasBottom;
+  final bool hasLeft;
+  final bool hasRight;
+  final bool isCompletedReal;
+  final double progress;
+  final bool pauseAfter;
+  final bool resumeBefore;
 
   GanttCellLayout({
     required this.colIndex,
-    required this.spanCols,
     required this.type,
     this.taskId,
     this.hours,
     this.techId,
     this.absenceLabel,
     this.errorMsg,
-    this.isFirstDay = false,
-    this.isLastDay = false,
-    this.showCompletionBorder = false,
+    this.hasTop = false,
+    this.hasBottom = false,
+    this.hasLeft = false,
+    this.hasRight = false,
+    this.isCompletedReal = false,
+    this.progress = 0.0,
+    this.pauseAfter = false,
+    this.resumeBefore = false,
   });
 
   GanttCellLayout copyWith({
     int? colIndex,
-    int? spanCols,
     GanttCellType? type,
     String? taskId,
     double? hours,
     String? techId,
     String? absenceLabel,
     String? errorMsg,
-    bool? isFirstDay,
-    bool? isLastDay,
-    bool? showCompletionBorder,
+    bool? hasTop,
+    bool? hasBottom,
+    bool? hasLeft,
+    bool? hasRight,
+    bool? isCompletedReal,
+    double? progress,
+    bool? pauseAfter,
+    bool? resumeBefore,
   }) => GanttCellLayout(
     colIndex: colIndex ?? this.colIndex,
-    spanCols: spanCols ?? this.spanCols,
     type: type ?? this.type,
     taskId: taskId ?? this.taskId,
     hours: hours ?? this.hours,
     techId: techId ?? this.techId,
     absenceLabel: absenceLabel ?? this.absenceLabel,
     errorMsg: errorMsg ?? this.errorMsg,
-    isFirstDay: isFirstDay ?? this.isFirstDay,
-    isLastDay: isLastDay ?? this.isLastDay,
-    showCompletionBorder: showCompletionBorder ?? this.showCompletionBorder,
+    hasTop: hasTop ?? this.hasTop,
+    hasBottom: hasBottom ?? this.hasBottom,
+    hasLeft: hasLeft ?? this.hasLeft,
+    hasRight: hasRight ?? this.hasRight,
+    isCompletedReal: isCompletedReal ?? this.isCompletedReal,
+    progress: progress ?? this.progress,
+    pauseAfter: pauseAfter ?? this.pauseAfter,
+    resumeBefore: resumeBefore ?? this.resumeBefore,
   );
 }
 
@@ -85,20 +101,292 @@ class GanttDayLayout {
 class GanttLayoutResult {
   final List<GanttDayLayout> days;
   final int totalCols;
+  final Map<String, (int, int)> taskEndCoordinates;
 
-  GanttLayoutResult({required this.days, required this.totalCols});
+  GanttLayoutResult({
+    required this.days,
+    required this.totalCols,
+    this.taskEndCoordinates = const {},
+  });
+}
+
+class GanttInputModel {
+  final List<Map<String, dynamic>> formattedResults;
+  final int nMax;
+  final Map<DateTime, List<AbsenceCell>> absencesByDay;
+
+  const GanttInputModel({
+    required this.formattedResults,
+    required this.nMax,
+    required this.absencesByDay,
+  });
 }
 
 class GanttLayoutEngine {
-  /// Trasforma i formatted_results del backend in un layout strutturato per il Gantt TableView.
-  GanttLayoutResult compute({
-    required List<Map<String, dynamic>> formattedResults,
+  static GanttLayoutResult calculate({
+    required List<TaskModel> tasks,
+    required List<ScheduleEntry>? schedule,
     required int nMax,
-    required Map<DateTime, List<AbsenceCell>> absencesByDay,
+    required Map<DateTime, DayCapacityModifiers> modifiers,
   }) {
-    final List<GanttDayLayout> days = [];
+    if (schedule == null || schedule.isEmpty) {
+      return GanttLayoutResult(days: [], totalCols: nMax);
+    }
 
-    for (final dayData in formattedResults) {
+    final Map<DateTime, List<ScheduleEntry>> entriesByDate = {};
+    for (var entry in schedule) {
+      final normalizedDate = DateTime(entry.date.year, entry.date.month, entry.date.day);
+      entriesByDate.putIfAbsent(normalizedDate, () => []).add(entry);
+    }
+
+    final sortedDates = entriesByDate.keys.toList()..sort();
+    if (sortedDates.isEmpty) {
+      return GanttLayoutResult(days: [], totalCols: nMax);
+    }
+
+    final DateTime startDate = sortedDates.first;
+    final DateTime endDate = sortedDates.last;
+    final List<DateTime> allDates = [];
+    DateTime currentDate = startDate;
+    while (!currentDate.isAfter(endDate)) {
+      allDates.add(currentDate);
+      currentDate = currentDate.add(const Duration(days: 1));
+    }
+
+    final List<Map<String, dynamic>> formattedResults = [];
+    Map<String, List<int>> mappaCorsieIeri = {};
+
+    for (var date in allDates) {
+      final entries = entriesByDate[date] ?? [];
+      final int limit = nMax;
+      final List<Map<String, dynamic>?> slots = List.filled(limit, null);
+      
+      final Map<String, List<ScheduleEntry>> entriesByTask = {};
+      for (var entry in entries) {
+        entriesByTask.putIfAbsent(entry.taskId, () => []).add(entry);
+      }
+
+      final Map<String, List<int>> mappaCorsieOggi = {};
+      final Map<String, int> taskFabbisogno = {};
+      entriesByTask.forEach((tid, list) {
+        taskFabbisogno[tid] = list.length;
+      });
+
+      // Fase 1: Ancoraggio (Continuità Visiva)
+      entriesByTask.forEach((tid, list) {
+        if (mappaCorsieIeri.containsKey(tid)) {
+          final indicesIeri = mappaCorsieIeri[tid]!;
+          for (final index in indicesIeri) {
+            if (index < limit && slots[index] == null && taskFabbisogno[tid]! > 0) {
+              final entry = list.removeAt(0);
+              final task = tasks.firstWhereOrNull((t) => t.id == tid);
+              final progressReal = task?.progressReal ?? entry.progressReal;
+              final isCompletedReal = task?.isCompletedReal ?? entry.isCompletedReal;
+              
+              slots[index] = {
+                'task_id': tid,
+                'hours': entry.hours,
+                'tech': (index + 1).toString(),
+                'progress_real': progressReal,
+                'is_completed_real': isCompletedReal,
+              };
+              mappaCorsieOggi.putIfAbsent(tid, () => []).add(index);
+              taskFabbisogno[tid] = taskFabbisogno[tid]! - 1;
+            }
+          }
+        }
+      });
+
+      // Fase 2: Riempimento Buchi (Fallback)
+      taskFabbisogno.forEach((tid, fabbisogno) {
+        final list = entriesByTask[tid]!;
+        int currentFabbisogno = fabbisogno;
+        while (currentFabbisogno > 0 && list.isNotEmpty) {
+          int? assignedSlot;
+          for (int i = 0; i < limit; i++) {
+            if (slots[i] == null) {
+              assignedSlot = i;
+              break;
+            }
+          }
+
+          if (assignedSlot == null) {
+            break;
+          }
+
+          final entry = list.removeAt(0);
+          final task = tasks.firstWhereOrNull((t) => t.id == tid);
+          final progressReal = task?.progressReal ?? entry.progressReal;
+          final isCompletedReal = task?.isCompletedReal ?? entry.isCompletedReal;
+
+          slots[assignedSlot] = {
+            'task_id': tid,
+            'hours': entry.hours,
+            'tech': (assignedSlot + 1).toString(),
+            'progress_real': progressReal,
+            'is_completed_real': isCompletedReal,
+          };
+          mappaCorsieOggi.putIfAbsent(tid, () => []).add(assignedSlot);
+          currentFabbisogno--;
+        }
+      });
+
+      mappaCorsieIeri = mappaCorsieOggi;
+
+      formattedResults.add({
+        'date': date.toIso8601String().split('T')[0],
+        'slots': slots,
+      });
+    }
+
+    final absencesByDay = buildAbsencesMap(modifiers, nMax);
+
+    final inputModel = GanttInputModel(
+      formattedResults: formattedResults,
+      nMax: nMax,
+      absencesByDay: absencesByDay,
+    );
+
+    return GanttLayoutEngine().compute(inputModel);
+  }
+
+  static Map<DateTime, List<AbsenceCell>> buildAbsencesMap(
+    Map<DateTime, DayCapacityModifiers> modifiers,
+    int nMax,
+  ) {
+    final Map<DateTime, List<AbsenceCell>> absencesByDay = {};
+    modifiers.forEach((date, mod) {
+      final normalizedDate = DateTime(date.year, date.month, date.day);
+      final List<AbsenceCell> dayAbsences = [];
+      
+      if (mod.chiusuraAziendale) {
+        for (int i = 0; i < nMax; i++) {
+          dayAbsences.add(AbsenceCell(
+            techId: "All",
+            type: GanttCellType.companyClose,
+            label: "Chiusura",
+          ));
+        }
+      } else {
+        for (int i = 0; i < mod.tecnicoIndisponibile; i++) {
+          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.absence, label: "Assente"));
+        }
+        for (int i = 0; i < mod.demo; i++) {
+          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.demo, label: "Demo"));
+        }
+      }
+      
+      if (dayAbsences.isNotEmpty) {
+        absencesByDay[normalizedDate] = dayAbsences;
+      }
+    });
+    return absencesByDay;
+  }
+
+  static GanttLayoutResult parseGrid(List<dynamic> list) {
+    final List<GanttDayLayout> days = [];
+    int maxCols = 0;
+
+    for (var dayData in list) {
+      if (dayData is! Map) continue;
+      final dateStr = dayData['date'] as String;
+      final date = DateTime.parse(dateStr);
+      final rawCells = dayData['cells'] as List;
+
+      final List<GanttCellLayout> cells = [];
+      for (var cellMap in rawCells) {
+        if (cellMap is! Map) continue;
+
+        final colIndex = cellMap['colIndex'] as int;
+        if (colIndex + 1 > maxCols) {
+          maxCols = colIndex + 1;
+        }
+
+        final typeStr = cellMap['type'] as String;
+        GanttCellType type;
+        switch (typeStr) {
+          case 'task':
+            type = GanttCellType.task;
+            break;
+          case 'nullSlot':
+            type = GanttCellType.nullSlot;
+            break;
+          case 'absence':
+            type = GanttCellType.absence;
+            break;
+          case 'holiday':
+            type = GanttCellType.holiday;
+            break;
+          case 'demo':
+            type = GanttCellType.demo;
+            break;
+          case 'companyClose':
+            type = GanttCellType.companyClose;
+            break;
+          case 'error':
+            type = GanttCellType.error;
+            break;
+          default:
+            type = GanttCellType.nullSlot;
+        }
+
+        cells.add(
+          GanttCellLayout(
+            colIndex: colIndex,
+            type: type,
+            taskId: cellMap['taskId'] as String?,
+            hours: cellMap['hours'] != null
+                ? TaskModel.parseAsDouble(cellMap['hours'])
+                : null,
+            techId: cellMap['techId'] as String?,
+            absenceLabel: cellMap['absenceLabel'] as String?,
+            errorMsg: cellMap['errorMsg'] as String?,
+            hasTop: cellMap['hasTop'] as bool? ?? false,
+            hasBottom: cellMap['hasBottom'] as bool? ?? false,
+            hasLeft: cellMap['hasLeft'] as bool? ?? false,
+            hasRight: cellMap['hasRight'] as bool? ?? false,
+            isCompletedReal: cellMap['isCompletedReal'] as bool? ?? false,
+            progress: cellMap['progress'] != null
+                ? TaskModel.parseAsDouble(cellMap['progress'])
+                : 0.0,
+            pauseAfter: cellMap['pauseAfter'] as bool? ?? false,
+            resumeBefore: cellMap['resumeBefore'] as bool? ?? false,
+          ),
+        );
+      }
+      days.add(GanttDayLayout(date: date, cells: cells));
+    }
+
+    // Calcola taskEndCoordinates: per ogni task, registra l'ultima cella (r, colIndex)
+    final Map<String, (int, int)> taskEndCoords = {};
+    for (int r = 0; r < days.length; r++) {
+      final currentDay = days[r];
+      for (int c = 0; c < currentDay.cells.length; c++) {
+        final cell = currentDay.cells[c];
+        if (cell.taskId != null && cell.type == GanttCellType.task) {
+          taskEndCoords[cell.taskId!] = (r, cell.colIndex);
+        }
+      }
+    }
+
+    return GanttLayoutResult(days: days, totalCols: maxCols, taskEndCoordinates: taskEndCoords);
+  }
+
+  /// Trasforma i formatted_results del backend in un layout strutturato per il Gantt TableView.
+  GanttLayoutResult compute(GanttInputModel input) {
+    final List<GanttDayLayout> days = [];
+    final Set<String> completedTaskIds = {};
+
+    // Calcoliamo la larghezza massima per prevenire troncamenti e supportare lo scrolling orizzontale
+    int maxCols = input.nMax;
+    for (final dayData in input.formattedResults) {
+      final rawSlots = dayData['slots'] as List?;
+      if (rawSlots != null && rawSlots.length > maxCols) {
+        maxCols = rawSlots.length;
+      }
+    }
+
+    for (final dayData in input.formattedResults) {
       final dateStr = dayData['date'] as String?;
       if (dateStr == null) continue;
 
@@ -106,54 +394,50 @@ class GanttLayoutEngine {
       final rawSlots = dayData['slots'] as List?;
       final List slots = rawSlots ?? [];
 
-      if (slots.length > nMax) {
-        AppLogger.warn(
-          'GANTT',
-          "slots.length (${slots.length}) > nMax ($nMax) on $dateStr. Truncating.",
-        );
-      }
-
       final List<GanttCellLayout> cells = [];
-      final dayAbsences = absencesByDay[date] ?? [];
+      final dayAbsences = input.absencesByDay[date] ?? [];
+
       int absenceIdx = 0;
 
-      for (int i = 0; i < nMax; i++) {
-        // Defensive Indexing (Padding)
+      for (int i = 0; i < maxCols; i++) {
         final slotData = i < slots.length ? slots[i] : null;
 
-        if (slotData != null && slotData is List && slotData.isNotEmpty) {
-          // Lane i ha dei task
-          for (final taskObj in slotData) {
-            final tid = taskObj['task_id']?.toString();
-            final hours = (taskObj['hours'] as num?)?.toDouble() ?? 0.0;
-            final techId = taskObj['tech']?.toString();
-            final isTaskCompleted = taskObj['is_completed_real'] ?? false;
+        if (slotData != null && slotData is Map) {
+          // Lane i ha un task (matrice piatta)
+          final taskObj = slotData;
+          final tid = taskObj['task_id']?.toString();
+          final hours = TaskModel.parseAsDouble(taskObj['hours']);
+          final techId = taskObj['tech']?.toString();
+          final progressReal = TaskModel.parseAsDouble(
+            taskObj['progress_real'],
+          );
+          final isCompletedReal = TaskModel.parseAsBool(
+            taskObj['is_completed_real'],
+          );
 
-            if (tid == null && hours > 0) {
-              // Task malformato: ID nullo ma ore presenti
-              cells.add(
-                GanttCellLayout(
-                  colIndex: i,
-                  spanCols: 1,
-                  type: GanttCellType.error,
-                  errorMsg: "ID Task mancante",
-                  hours: hours,
-                ),
-              );
-              continue;
-            }
+          if (tid != null && progressReal >= 0.99) {
+            completedTaskIds.add(tid.normalizedTaskId);
+          }
 
+          if (tid == null && hours > 0) {
             cells.add(
               GanttCellLayout(
                 colIndex: i,
-                spanCols: 1,
+                type: GanttCellType.error,
+                errorMsg: "ID Task mancante",
+                hours: hours,
+              ),
+            );
+          } else {
+            cells.add(
+              GanttCellLayout(
+                colIndex: i,
                 type: tid == null ? GanttCellType.nullSlot : GanttCellType.task,
                 taskId: tid,
                 hours: hours,
                 techId: techId,
-                isFirstDay: false,
-                isLastDay: false,
-                showCompletionBorder: isTaskCompleted,
+                isCompletedReal: isCompletedReal,
+                progress: progressReal,
               ),
             );
           }
@@ -164,7 +448,6 @@ class GanttLayoutEngine {
             cells.add(
               GanttCellLayout(
                 colIndex: i,
-                spanCols: 1,
                 type: abs.type,
                 techId: abs.techId,
                 absenceLabel: abs.label,
@@ -172,11 +455,7 @@ class GanttLayoutEngine {
             );
           } else {
             cells.add(
-              GanttCellLayout(
-                colIndex: i,
-                spanCols: 1,
-                type: GanttCellType.nullSlot,
-              ),
+              GanttCellLayout(colIndex: i, type: GanttCellType.nullSlot),
             );
           }
         }
@@ -184,105 +463,148 @@ class GanttLayoutEngine {
 
       cells.sort((a, b) => a.colIndex.compareTo(b.colIndex));
 
-      // STEP 6: Ottimizzazione spanCols per task contigui (Span Merging)
-      final List<GanttCellLayout> mergedCells = [];
-      for (final cell in cells) {
-        if (mergedCells.isEmpty ||
-            cell.type != GanttCellType.task ||
-            cell.taskId == null ||
-            cell.taskId != mergedCells.last.taskId) {
-          mergedCells.add(cell);
-        } else {
-          final lastCell = mergedCells.last;
-          if (cell.colIndex == lastCell.colIndex + lastCell.spanCols) {
-            mergedCells[mergedCells.length - 1] = lastCell.copyWith(
-              spanCols: lastCell.spanCols + 1,
-            );
-          } else {
-            mergedCells.add(cell);
-          }
-        }
-      }
-
-      int totalSpanCols = 0;
-      for (final c in mergedCells) {
-        totalSpanCols += c.spanCols;
-      }
-      assert(
-        totalSpanCols == nMax,
-        'Total spanCols ($totalSpanCols) must be equal to nMax ($nMax)',
-      );
-
-      final logStr = mergedCells
-          .map((c) => '${c.taskId ?? c.type.name}x${c.spanCols}')
-          .join(', ');
-      AppLogger.trace('GANTT', 'MERGE day=$dateStr: [$logStr]');
-
-      days.add(GanttDayLayout(date: date, cells: mergedCells));
+      days.add(GanttDayLayout(date: date, cells: cells));
     }
 
-    // POST-PROCESSING: Calcolo column-aware di isFirstDay e isLastDay
-    // Un task è "FirstDay" se nel giorno lavorabile precedente più vicino
-    // la stessa colonna NON contiene lo stesso taskId.
-    // Un task è "LastDay" se nel giorno lavorabile successivo più vicino
-    // la stessa colonna NON contiene lo stesso taskId.
-    // Questo garantisce connessioni visive corrette attraverso i weekend
-    // e previene false connessioni tra task diversi in colonne diverse.
-
-    for (int i = 0; i < days.length; i++) {
-      final currentDay = days[i];
-
-      for (int j = 0; j < currentDay.cells.length; j++) {
-        final cell = currentDay.cells[j];
-        if (cell.taskId == null) continue;
+    // Calcolo delle adiacenze (hasTop, hasBottom, hasLeft, hasRight) per ogni cella rispetto allo stesso taskId
+    for (int r = 0; r < days.length; r++) {
+      final currentDay = days[r];
+      for (int c = 0; c < currentDay.cells.length; c++) {
+        final cell = currentDay.cells[c];
+        if (cell.taskId == null || cell.type != GanttCellType.task) continue;
         final tid = cell.taskId!;
-        final col = cell.colIndex;
 
-        // Ricerca all'indietro per isFirstDay
-        bool isFirstDay = true;
-        for (int k = i - 1; k >= 0; k--) {
-          final dayK = days[k];
-          if (!isWorkableDay(dayK)) continue;
-          // Trovato il giorno lavorabile precedente più vicino:
-          // controlla se la colonna `col` contiene `tid`
-          final hasMatch = dayK.cells.any(
-            (c) => c.colIndex == col && c.taskId == tid,
-          );
-          isFirstDay = !hasMatch;
-          break;
+        bool hasTop = false;
+        if (r > 0) {
+          final topCell = _getCellAtRowCol(days, r - 1, cell.colIndex);
+          if (topCell != null &&
+              topCell.taskId == tid &&
+              topCell.type == GanttCellType.task) {
+            hasTop = true;
+          }
         }
 
-        // Ricerca in avanti per isLastDay
-        bool isLastDay = true;
-        for (int k = i + 1; k < days.length; k++) {
-          final dayK = days[k];
-          if (!isWorkableDay(dayK)) continue;
-          // Trovato il giorno lavorabile successivo più vicino:
-          // controlla se la colonna `col` contiene `tid`
-          final hasMatch = dayK.cells.any(
-            (c) => c.colIndex == col && c.taskId == tid,
-          );
-          isLastDay = !hasMatch;
-          break;
+        bool hasBottom = false;
+        if (r < days.length - 1) {
+          final bottomCell = _getCellAtRowCol(days, r + 1, cell.colIndex);
+          if (bottomCell != null &&
+              bottomCell.taskId == tid &&
+              bottomCell.type == GanttCellType.task) {
+            hasBottom = true;
+          }
         }
 
-        days[i].cells[j] = cell.copyWith(
-          isFirstDay: isFirstDay,
-          isLastDay: isLastDay,
-          showCompletionBorder: isLastDay && cell.showCompletionBorder,
+        bool hasLeft = false;
+        if (c > 0) {
+          final leftCell = currentDay.cells[c - 1];
+          if (leftCell.taskId == tid && leftCell.type == GanttCellType.task) {
+            hasLeft = true;
+          }
+        }
+
+        bool hasRight = false;
+        if (c < currentDay.cells.length - 1) {
+          final rightCell = currentDay.cells[c + 1];
+          if (rightCell.taskId == tid && rightCell.type == GanttCellType.task) {
+            hasRight = true;
+          }
+        }
+
+        bool pauseAfter = false;
+        if (!hasBottom) {
+          int nr = r + 1;
+          while (nr < days.length && !isWorkableDay(days[nr])) {
+            nr++;
+          }
+          if (nr < days.length) {
+            final hasTaskOnNextWorkable = days[nr].cells.any(
+              (c) => c.taskId == tid && c.type == GanttCellType.task,
+            );
+            if (!hasTaskOnNextWorkable) {
+              bool appearsLater = false;
+              for (int fr = nr + 1; fr < days.length; fr++) {
+                if (days[fr].cells.any(
+                  (c) => c.taskId == tid && c.type == GanttCellType.task,
+                )) {
+                  appearsLater = true;
+                  break;
+                }
+              }
+              if (appearsLater) {
+                pauseAfter = true;
+              }
+            }
+          }
+        }
+
+        bool resumeBefore = false;
+        if (!hasTop) {
+          int pr = r - 1;
+          while (pr >= 0 && !isWorkableDay(days[pr])) {
+            pr--;
+          }
+          if (pr >= 0) {
+            final hasTaskOnPrevWorkable = days[pr].cells.any(
+              (c) => c.taskId == tid && c.type == GanttCellType.task,
+            );
+            if (!hasTaskOnPrevWorkable) {
+              bool appearedEarlier = false;
+              for (int tr = 0; tr < pr; tr++) {
+                if (days[tr].cells.any(
+                  (c) => c.taskId == tid && c.type == GanttCellType.task,
+                )) {
+                  appearedEarlier = true;
+                  break;
+                }
+              }
+              if (appearedEarlier) {
+                resumeBefore = true;
+              }
+            }
+          }
+        }
+        days[r].cells[c] = cell.copyWith(
+          hasTop: hasTop,
+          hasBottom: hasBottom,
+          hasLeft: hasLeft,
+          hasRight: hasRight,
+          pauseAfter: pauseAfter,
+          resumeBefore: resumeBefore,
         );
       }
     }
 
-    return GanttLayoutResult(days: days, totalCols: nMax);
+    final Map<String, (int, int)> taskEndCoords = {};
+    for (int r = 0; r < days.length; r++) {
+      final currentDay = days[r];
+      for (int c = 0; c < currentDay.cells.length; c++) {
+        final cell = currentDay.cells[c];
+        if (cell.taskId != null && cell.type == GanttCellType.task) {
+          taskEndCoords[cell.taskId!] = (r, cell.colIndex);
+        }
+      }
+    }
+    return GanttLayoutResult(
+      days: days,
+      totalCols: maxCols,
+      taskEndCoordinates: taskEndCoords,
+    );
+  }
+
+  GanttCellLayout? _getCellAtRowCol(
+    List<GanttDayLayout> days,
+    int r,
+    int colIndex,
+  ) {
+    if (r < 0 || r >= days.length) return null;
+    for (final cell in days[r].cells) {
+      if (cell.colIndex == colIndex) return cell;
+    }
+    return null;
   }
 
   // Public: used by gantt_chart.dart
   bool isWorkableDay(GanttDayLayout day) {
-    // Un giorno è "lavorativo" ai fini della logica di continuità se:
-    // 1. Non è weekend (SAB/DOM)
-    // 2. Oppure ha degli straordinari (visualizzati come task cells)
-    // 3. E non è una chiusura aziendale
     final isWeekend = day.date.weekday >= 6;
     final hasTasks = day.cells.any((c) => c.type == GanttCellType.task);
     final isClosed = day.cells.any((c) => c.type == GanttCellType.companyClose);
@@ -294,7 +616,6 @@ class GanttLayoutEngine {
   }
 
   /// Calcola i segmenti di celle selezionate per un task attraverso più giorni.
-  /// Ritorna un Set di coppie (dayIndex, colIndex).
   Set<(int, int)> computeBlockCrossSelection({
     required GanttLayoutResult layoutResult,
     required int tapRow,
@@ -306,9 +627,8 @@ class GanttLayoutEngine {
 
     final day = days[tapRow];
     final cell = day.cells.firstWhere(
-      (c) => c.colIndex <= tapCol && c.colIndex + c.spanCols > tapCol,
-      orElse: () =>
-          GanttCellLayout(colIndex: -1, spanCols: 0, type: GanttCellType.error),
+      (c) => c.colIndex <= tapCol && c.colIndex >= tapCol, // since cell is 1x1
+      orElse: () => GanttCellLayout(colIndex: -1, type: GanttCellType.error),
     );
 
     if (cell.taskId == null) return {};
@@ -324,7 +644,6 @@ class GanttLayoutEngine {
       ),
     );
 
-    // No-Gap active if PreemptionLock=true OR Wj >= 48h
     final bool noGapActive = task.preemptionLock || task.hours >= 48.0;
 
     // Map days with task
@@ -344,7 +663,6 @@ class GanttLayoutEngine {
     final sortedIndices = taskDayMap.keys.toList()..sort();
 
     if (noGapActive) {
-      // CASO A: Contiguous segment containing clickedDate
       final clickedIdx = tapRow;
 
       // Expand backwards
@@ -366,18 +684,14 @@ class GanttLayoutEngine {
       }
       targetIndices = segment..sort();
     } else {
-      // CASO B: All occurrences in the month
       targetIndices = sortedIndices;
     }
 
     final Set<(int, int)> block = {};
-    // Collect cells
     for (final idx in targetIndices) {
       final cells = taskDayMap[idx]!;
       for (final cell in cells) {
-        for (int s = 0; s < cell.spanCols; s++) {
-          block.add((idx, cell.colIndex + s));
-        }
+        block.add((idx, cell.colIndex));
       }
     }
 

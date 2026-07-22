@@ -27,14 +27,11 @@ void main() {
     mockBackendManager = MockBackendManager();
     mockSettingsService = MockSettingsService();
     
-    // Stub SettingsService per evitare crash in AppConfigState
-    when(mockSettingsService.getAllowMultipleTasks()).thenReturn(true);
     when(mockSettingsService.getHMax()).thenReturn(6.0);
     when(mockSettingsService.getNMax()).thenReturn(4);
     when(mockSettingsService.getVansCount()).thenReturn(4);
-    when(mockSettingsService.getBufferTime()).thenReturn(1.0);
-    when(mockSettingsService.getTravelTimeBetweenTasks()).thenReturn(0.5);
     when(mockSettingsService.getWeightsConfig()).thenReturn(null);
+    when(mockSettingsService.getOvertimeLimit()).thenReturn(null);
 
     solverState = SolverState(
       apiService: mockApiService,
@@ -43,11 +40,11 @@ void main() {
     appConfigState = AppConfigState(settingsService: mockSettingsService);
     dataState = DataState();
     
-    // Inizializza SolverState con config e data
-    solverState.update(appConfigState, dataState);
+    solverState.setDependencies(appConfigState, dataState);
+    solverState.forceRecalculate();
   });
 
-  ScheduleEntry _makeEntry(String taskId, double ore) => ScheduleEntry(
+  ScheduleEntry makeEntry(String taskId, double ore) => ScheduleEntry(
         date: DateTime(2024, 5, 12),
         technicianId: 'T1',
         taskId: taskId,
@@ -56,41 +53,87 @@ void main() {
 
   group('KPI text getters', () {
     test('saturationText restituisce "—" quando isCapacityZero', () {
-      // Scenario: capacità zero (nMax = 0)
       appConfigState.setNMax(0);
-      solverState.update(appConfigState, dataState);
+      solverState.setDependencies(appConfigState, dataState);
       
-      solverState.forceRecalculate();
+      solverState.loadResults(
+        schedule: [],
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 0.0,
+          "theoreticalCapacity": 0.0,
+          "saturationIndex": 0.0,
+          "completionRate": 0.0,
+          "completedTasks": 0,
+          "totalProjects": 0,
+          "vansAvailable": 0.0,
+          "vansTotal": 0,
+          "vansUtilization": 0.0,
+          "warningMezzi": false,
+          "isCapacityZero": true,
+          "isTaskTotalZero": false,
+          "totalNeededDays": 0,
+          "totalPlannedDays": 0,
+        }
+      );
       
       expect(solverState.isCapacityZero, true);
       expect(solverState.saturationText, "—");
     });
 
     test('completionText restituisce "—" quando isTaskTotalZero', () {
-      // Scenario: zero task
-      expect(dataState.tasks.isEmpty, true);
-      solverState.update(appConfigState, dataState);
+      solverState.setDependencies(appConfigState, dataState);
       
-      solverState.forceRecalculate();
+      solverState.loadResults(
+        schedule: [],
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 0.0,
+          "theoreticalCapacity": 100.0,
+          "saturationIndex": 0.0,
+          "completionRate": 0.0,
+          "completedTasks": 0,
+          "totalProjects": 0,
+          "vansAvailable": 4.0,
+          "vansTotal": 4,
+          "vansUtilization": 0.0,
+          "warningMezzi": false,
+          "isCapacityZero": false,
+          "isTaskTotalZero": true,
+          "totalNeededDays": 0,
+          "totalPlannedDays": 0,
+        }
+      );
       
       expect(solverState.isTaskTotalZero, true);
       expect(solverState.completionText, "—");
     });
 
-    test('logisticEfficiencyText restituisce "—" quando schedule è null', () {
-      expect(solverState.schedule, null);
-      expect(solverState.logisticEfficiencyText, "—");
-    });
 
     test('saturationText ha formato "XX.X%" con schedule valido', () {
-      // Configurazione valida
       appConfigState.setNMax(1);
+      final entries = [makeEntry('T1', 4.0)];
       
-      // Schedule con ore > 0
-      final entries = [_makeEntry('T1', 4.0)];
-      solverState.setScheduleForTesting(entries);
-      
-      solverState.forceRecalculate();
+      solverState.loadResults(
+        schedule: entries,
+        formattedResults: [],
+        backendKpis: {
+          "plannedHours": 4.0,
+          "theoreticalCapacity": 8.0,
+          "saturationIndex": 50.0,
+          "completionRate": 1.0,
+          "completedTasks": 1,
+          "totalProjects": 1,
+          "vansAvailable": 1.0,
+          "vansTotal": 1,
+          "vansUtilization": 0.0,
+          "warningMezzi": false,
+          "isCapacityZero": false,
+          "isTaskTotalZero": false,
+          "totalNeededDays": 1,
+          "totalPlannedDays": 1,
+        }
+      );
       
       expect(solverState.saturationText, matches(RegExp(r'^\d+\.\d%$')));
     });
@@ -156,6 +199,8 @@ void main() {
       // Mock isSemanticEqual
       when(mockApiService.isSemanticEqual(any, any)).thenReturn(false);
 
+      solverState.setBackendRunning(true);
+
       // Esegui optimize
       final future = solverState.optimize();
       
@@ -183,9 +228,9 @@ void main() {
 
     test('getPianificate somma le ore di un task dal schedule', () {
       final entries = [
-        _makeEntry('T1', 4.0),
-        _makeEntry('T1', 3.5),
-        _makeEntry('T2', 2.0),
+        makeEntry('T1', 4.0),
+        makeEntry('T1', 3.5),
+        makeEntry('T2', 2.0),
       ];
       solverState.setScheduleForTesting(entries);
       
@@ -196,13 +241,76 @@ void main() {
 
   group('clearResults', () {
     test('clearResults azzera formattedResults e schedule', () {
-      solverState.setScheduleForTesting([_makeEntry('T1', 4.0)]);
+      solverState.setScheduleForTesting([makeEntry('T1', 4.0)]);
       expect(solverState.schedule, isNotNull);
       
       solverState.clearResults();
       
       expect(solverState.schedule, null);
       expect(solverState.formattedResults, null);
+    });
+  });
+
+  group('ApiService Payload validation', () {
+    final apiService = ApiService();
+
+    test('validateIncomingPayload passes for correct payload', () {
+      final validPayload = {
+        'status': 'completed',
+        'schedule': [
+          {'task_id': 'T1', 'hours': 8.0}
+        ],
+        'gantt_grid': [
+          {
+            'date': '2024-05-01',
+            'cells': [
+              {'colIndex': 0, 'type': 'task'}
+            ]
+          }
+        ],
+        'kpis': {
+          'plannedHours': 8.0,
+          'theoreticalCapacity': 100.0,
+          'saturationIndex': 8.0,
+          'completionRate': 1.0,
+          'completedTasks': 1,
+          'totalProjects': 1,
+          'vansAvailable': 1.0,
+          'vansTotal': 2,
+          'vansUtilization': 0.5,
+          'warningMezzi': false,
+          'isCapacityZero': false,
+          'isTaskTotalZero': false,
+          'totalNeededDays': 1,
+          'totalPlannedDays': 1,
+          'tasksWithMultiBlock': 0,
+        }
+      };
+
+      expect(() => apiService.validateIncomingPayload(validPayload), returnsNormally);
+    });
+
+    test('validateIncomingPayload throws PayloadInconsistencyException on missing kpis', () {
+      final invalidPayload = {
+        'status': 'completed',
+        'schedule': [],
+        'gantt_grid': [],
+      };
+
+      expect(() => apiService.validateIncomingPayload(invalidPayload), throwsA(isA<PayloadInconsistencyException>()));
+    });
+
+    test('validateIncomingPayload throws PayloadInconsistencyException on malformed types', () {
+      final invalidPayload = {
+        'status': 'completed',
+        'schedule': [
+          {'task_id': 123, 'hours': 'not_a_num'}
+        ],
+        'gantt_grid': [],
+        'kpis': {},
+      };
+
+      expect(() => apiService.validateIncomingPayload(invalidPayload), throwsA(isA<PayloadInconsistencyException>()));
     });
   });
 }

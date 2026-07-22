@@ -4,7 +4,6 @@ import 'package:http/http.dart' as http;
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:ac_planner/services/api_service.dart';
-import 'package:ac_planner/core/failure.dart';
 
 import 'api_service_test.mocks.dart';
 
