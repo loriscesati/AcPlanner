@@ -6,12 +6,26 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../core/constants.dart';
 import '../core/app_logger.dart';
+import 'api_service.dart';
 
 class BackendManager {
   Process? _process;
   Completer<int>? _portCompleter;
 
   final List<String> _stderrBuffer = [];
+
+  Future<void> initBackend(ApiService apiService) async {
+    try {
+      final port = await startBackend();
+      if (port != null) {
+        apiService.updatePort(port);
+        await Future.delayed(const Duration(milliseconds: 800));
+      }
+    } catch (e) {
+      AppLogger.error('BACKEND', "Errore inizializzazione backend: $e");
+      rethrow;
+    }
+  }
 
   Future<int?> startBackend() async {
     if (_process != null) return _portCompleter?.future;
@@ -106,6 +120,7 @@ class BackendManager {
           execPath,
           args,
           workingDirectory: workingDir,
+          environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
           runInShell: true,
         );
       } on ProcessException catch (pe) {

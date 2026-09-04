@@ -140,9 +140,20 @@ class ScheduleExtractor:
 
         validator = SolverValidator(self.ctx)
 
+        raw_status_name = solver.StatusName(status) if hasattr(solver, "StatusName") else str(status)
+        sols_found = cb._solutions_found if cb else 0
+        model_val = self.ctx.model.Validate()
+
+        print(
+            f"[SCHEDULE-EXTRACTOR-DIAGNOSTIC] raw_status={status} raw_status_name={raw_status_name} "
+            f"has_solution={has_solution} solutions_found={sols_found} model_validate='{model_val}'",
+            flush=True
+        )
+
         if has_solution:
-            return {
-                "status": "success",
+            sol_status = "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE"
+            res = {
+                "status": sol_status,
                 "schedule": raw_schedule,
                 "formatted_results": formatted,
                 "completed_task_ids": completed_ids,
@@ -156,60 +167,92 @@ class ScheduleExtractor:
                 "techs_available": self._calculate_techs_available_per_day(),
                 "solver_result": solver_metrics,
             }
-        
         elif status == cp_model.INFEASIBLE:
-            res = {"status": "INFEASIBLE", "message": "Problema infeasible."}
+            res = {"status": "INFEASIBLE", "message": "Impossibile trovare una schedulazione ammissibile con i vincoli attuali."}
             hints = validator.generate_infeasibility_hints(solver, status)
             if hints:
                 res["infeasibility_hints"] = hints
                 logger.info(f"[INFEASIBLE] hints generati: {hints}")
-            return res
-        elif not has_solution and (cb is None or cb._solutions_found == 0):
-            res = {"status": "failed", "message": "Nessuna soluzione trovata entro il tempo limite."}
+        elif status == cp_model.UNKNOWN:
+            res = {"status": "UNKNOWN", "message": "Tempo massimo di calcolo raggiunto senza individuare una soluzione completa."}
             hints = validator.generate_infeasibility_hints(solver, status)
             if hints:
                 res["infeasibility_hints"] = hints
-            return res
-        else:
-            status_name = solver.StatusName(status)
-            res = {"status": status_name, "message": f"Solver terminato con stato: {status_name}"}
+                logger.info(f"[UNKNOWN] hints generati: {hints}")
+        elif status == cp_model.MODEL_INVALID:
+            res = {"status": "MODEL_INVALID", "message": f"Modello matematico non valido: {model_val}"}
             hints = validator.generate_infeasibility_hints(solver, status)
             if hints:
                 res["infeasibility_hints"] = hints
                 logger.info(f"[MODEL_INVALID] hints generati: {hints}")
-            return res
+        else:
+            status_name = solver.StatusName(status) if hasattr(solver, "StatusName") else str(status)
+            res = {"status": status_name, "message": f"Solver terminato con stato: {status_name}"}
+            hints = validator.generate_infeasibility_hints(solver, status)
+            if hints:
+                res["infeasibility_hints"] = hints
+                logger.info(f"[{status_name}] hints generati: {hints}")
+
+        res["raw_solver_status"] = status
+        res["raw_solver_status_name"] = raw_status_name
+        res["model_validate"] = model_val
+        res["solutions_found"] = sols_found
+
+        print(
+            f"[SCHEDULE-EXTRACTOR-OUTPUT] out_status={res.get('status')} out_message='{res.get('message')}'",
+            flush=True
+        )
+        return res
 
     def _build_solver_result_metrics(self, solver, status, cb) -> Dict[str, Any]:
         has_solution = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
         tasks = self.ctx.request.tasks
         tasks_completed = 0
-        if has_solution:
-            import calendar
-            first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
-            for t_idx, task in enumerate(tasks):
-                if solver.Value(self.ctx.is_completed[t_idx]):
-                    start_cal_val = int(solver.Value(self.ctx.start_cal_vars[t_idx]))
-                    if start_cal_val < first_month_days:
-                        tasks_completed += 1
-
-        objective = int(solver.ObjectiveValue()) if has_solution else None
-        bound = int(solver.BestObjectiveBound()) if has_solution else None
+        objective = None
+        bound = None
         relative_gap_pct = None
-        if has_solution and objective is not None and bound is not None:
-            denom = max(1, abs(objective))
-            relative_gap_pct = round(abs(bound - objective) / denom * 100, 3)
+        wall_time_s = 0.0
+
+        try:
+            wall_time_s = round(solver.WallTime(), 2) if hasattr(solver, "WallTime") else 0.0
+        except Exception:
+            pass
+
+        if has_solution:
+            try:
+                import calendar
+                first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
+                for t_idx, task in enumerate(tasks):
+                    if solver.Value(self.ctx.is_completed[t_idx]):
+                        start_cal_val = int(solver.Value(self.ctx.start_cal_vars[t_idx]))
+                        if start_cal_val < first_month_days:
+                            tasks_completed += 1
+
+                objective = int(solver.ObjectiveValue())
+                bound = int(solver.BestObjectiveBound())
+                if objective is not None and bound is not None:
+                    denom = max(1, abs(objective))
+                    relative_gap_pct = round(abs(bound - objective) / denom * 100, 3)
+            except Exception as metrics_err:
+                logger.warning(f"[METRICS-SAFE-WARN] Errore lettura metriche soluzione: {metrics_err}")
+
+        status_name = "UNKNOWN"
+        try:
+            status_name = solver.StatusName(status) if hasattr(solver, "StatusName") else str(status)
+        except Exception:
+            pass
 
         quality = 'OPTIMAL' if status == cp_model.OPTIMAL else (
-            'FEASIBLE' if status == cp_model.FEASIBLE else solver.StatusName(status)
+            'FEASIBLE' if status == cp_model.FEASIBLE else status_name
         )
 
         return {
             "quality": quality,
-            "status": solver.StatusName(status),
+            "status": status_name,
             "objective_value": objective,
             "best_bound": bound,
             "relative_gap_pct": relative_gap_pct,
-            "wall_time_s": round(solver.WallTime(), 2),
+            "wall_time_s": wall_time_s,
             "tasks_completed": tasks_completed,
             "tasks_total": len(tasks),
             "solutions_found": cb._solutions_found if cb else 0,
@@ -232,10 +275,15 @@ class ScheduleExtractor:
         bound_real_str = f"{bound_val * 1000}" if bound_val is not None else "N/A"
         wall_time = metrics['wall_time_s']
 
-        proto = solver.ResponseProto()
-        branches = proto.num_branches
-        conflicts = proto.num_conflicts
-        det_time = proto.deterministic_time
+        branches, conflicts, det_time = 0, 0, 0.0
+        try:
+            proto = solver.ResponseProto() if hasattr(solver, "ResponseProto") else None
+            if proto:
+                branches = getattr(proto, "num_branches", 0)
+                conflicts = getattr(proto, "num_conflicts", 0)
+                det_time = getattr(proto, "deterministic_time", 0.0)
+        except Exception as proto_err:
+            logger.warning(f"[SOLVER-SUMMARY-SAFE] Impossibile estrarre ResponseProto: {proto_err}")
 
         report_solver_summary(
             metrics=metrics,
@@ -285,7 +333,6 @@ class ScheduleExtractor:
                 
             curr_date = self.ctx.start_date + datetime.timedelta(days=d)
             date_str = curr_date.strftime("%Y-%m-%d")
-            free_techs = [f"T{i + 1}" for i in range(n_max)]
             
             # Trova tutti i task attivi in questo giorno d
             active_tasks = []
@@ -299,6 +346,11 @@ class ScheduleExtractor:
                     
             # Ordine deterministico per stabilità
             active_tasks.sort(key=lambda x: x[1].ID_Task)
+            
+            # Il pool di tecnici nominali copre tutti i tecnici per il giorno (N_max hard limit garantito da CP-SAT)
+            total_techs_needed = sum(n for _, _, n, _, _, _ in active_tasks)
+            pool_size = max(n_max, total_techs_needed)
+            free_techs = [f"T{i + 1}" for i in range(pool_size)]
             
             for t_idx, task, n_assigned, start_cal_val, end_cal_val, days in active_tasks:
                 h_max_scaled = int(h_max * self.ctx.scale)
@@ -335,6 +387,20 @@ class ScheduleExtractor:
         n_max = self.ctx.request.settings.N_max
         h_max = self.ctx.request.settings.H_max
         
+        # Logging delle finestre per trasferte (away tasks)
+        for t_idx, task in enumerate(self.ctx.request.tasks):
+            if getattr(task, 'Is_Trasferta', False):
+                is_comp = actual_completed[t_idx] if actual_completed is not None else solver.Value(self.ctx.is_completed[t_idx])
+                if is_comp and t_idx in self.ctx.start_cal_vars:
+                    start_val = int(solver.Value(self.ctx.start_cal_vars[t_idx]))
+                    end_val = int(solver.Value(self.ctx.end_cal_vars[t_idx]))
+                    window_start_dt = self.ctx.start_date + datetime.timedelta(days=start_val)
+                    window_end_dt = self.ctx.start_date + datetime.timedelta(days=max(start_val, end_val - 1))
+                    window_str = f"{window_start_dt.strftime('%Y-%m-%d')}..{window_end_dt.strftime('%Y-%m-%d')}"
+                    logger.info(f"[AWAY-HARD] task={task.ID_Task} selected_window={window_str}")
+                else:
+                    logger.info(f"[AWAY-HARD] task={task.ID_Task} selected_window=not_scheduled")
+
         # 1. Trova le assegnazioni giornaliere per ciascun task
         task_active_days = {}
         for t_idx, task in enumerate(self.ctx.request.tasks):

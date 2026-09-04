@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../state/app_config_state.dart';
 import '../shared/dialog_frame.dart';
+import '../shared/app_notification.dart';
 
 class BusinessParametersDialog extends StatefulWidget {
   const BusinessParametersDialog({super.key});
@@ -42,10 +43,9 @@ class _BusinessParametersDialogState extends State<BusinessParametersDialog> {
         config.setVansCount(_localVansCount);
 
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Parametri aziendali salvati ed applicati."),
-          ),
+        AppNotification.showSuccess(
+          context,
+          "Parametri aziendali salvati ed applicati.",
         );
       },
       onClose: () => Navigator.pop(context),
@@ -60,14 +60,17 @@ class _BusinessParametersDialogState extends State<BusinessParametersDialog> {
                 size: 26,
               ),
               const SizedBox(width: 10),
-              Text(
-                "PARAMETRI AZIENDALI",
-                style: TextStyle(
-                  fontFamily: 'Neuropol',
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: -0.5,
-                  color: colorScheme.primary,
+              Flexible(
+                child: Text(
+                  "PARAMETRI AZIENDALI",
+                  style: TextStyle(
+                    fontFamily: 'Neuropol',
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -0.5,
+                    color: colorScheme.primary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
@@ -80,6 +83,7 @@ class _BusinessParametersDialogState extends State<BusinessParametersDialog> {
           const SizedBox(height: 28),
           Expanded(
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 18),
               child: Column(
                 children: [
                   _buildBusinessSlider(

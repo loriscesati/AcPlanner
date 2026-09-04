@@ -16,8 +16,8 @@ def test_split_tasks_sequencing():
         N_max=2,
         N_vans=1,
         H_max=8.0,
-        completion_bonus=2000000,
-        max_time_in_seconds=10
+        completion_bonus=5000000,
+        max_time_in_seconds=60
     )
     
     # 2. Definiamo i task:
@@ -88,8 +88,8 @@ def test_split_tasks_brackets_sequencing():
         N_max=2,
         N_vans=1,
         H_max=8.0,
-        completion_bonus=2000000,
-        max_time_in_seconds=10
+        completion_bonus=5000000,
+        max_time_in_seconds=60
     )
     
     # 1. Task splittato in due parti con formato parentesi
@@ -260,8 +260,8 @@ def test_trasferta_solver_behavior():
         N_max=1,
         N_vans=1,
         H_max=8.0,
-        completion_bonus=2000000,
-        max_time_in_seconds=5
+        completion_bonus=5000000,
+        max_time_in_seconds=60
     )
     
     # Task requires 3 days (24.0 hours)

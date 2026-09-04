@@ -35,11 +35,15 @@ class Preprocessor:
     def process(self):
         """Esegue tutti i passaggi di pre-processing in ordine."""
         total_raw_tasks = len(self.ctx.request.tasks)
+        self.ctx.input_task_count = total_raw_tasks
+        self.ctx.excluded_tasks = []
         
         # Filtraggio cantieri in Stand-by (Pausa ⏸️ - Opzione A)
-        standby_count = sum(1 for t in self.ctx.request.tasks if getattr(t, 'Is_Standby', False))
-        if standby_count > 0:
-            logger.info(f"[PREPROCESS] Esclusi {standby_count} cantieri in Stand-by (Pausa) dal calcolo del solutore.")
+        standby_tasks = [t for t in self.ctx.request.tasks if getattr(t, 'Is_Standby', False)]
+        if standby_tasks:
+            for t in standby_tasks:
+                self.ctx.excluded_tasks.append((t.ID_Task, "Cantiere in Stand-by (Pausa)"))
+            logger.info(f"[PREPROCESS] Esclusi {len(standby_tasks)} cantieri in Stand-by (Pausa) dal calcolo del solutore.")
             self.ctx.request.tasks = [t for t in self.ctx.request.tasks if not getattr(t, 'Is_Standby', False)]
         
         total_tasks_in = len(self.ctx.request.tasks)
@@ -69,26 +73,36 @@ class Preprocessor:
                     task.N_max_local_j = max(valid_vector)
                     task.W_j = sum(valid_vector) * h_max
                     self.ctx.request.tasks[i] = task
-            
-            n_max_local_j = task.get_cap_tecnici(h_max)
-            if n_max_local_j <= 0:
-                n_max_local_j = 2
-
-            days_pieni = int(task.W_j // (n_max_local_j * h_max))
-            ore_residue = task.W_j % (n_max_local_j * h_max)
-            
-            if ore_residue > 1e-5:
-                has_residuo = True
-                calculated_tecnici = int(math.ceil(ore_residue / h_max))
-                if n_max_local_j >= 4:
-                    tecnici_residuo = max(3, calculated_tecnici)
+                    
+                    days_pieni = len(valid_vector)
+                    has_residuo = False
+                    tecnici_residuo = 0
+                    days_residuo = 0
                 else:
-                    tecnici_residuo = n_max_local_j
-                days_residuo = 1
+                    days_pieni = 1
+                    has_residuo = False
+                    tecnici_residuo = 0
+                    days_residuo = 0
             else:
-                has_residuo = False
-                tecnici_residuo = 0
-                days_residuo = 0
+                n_max_local_j = task.get_cap_tecnici(h_max)
+                if n_max_local_j <= 0:
+                    n_max_local_j = 2
+
+                days_pieni = int(task.W_j // (n_max_local_j * h_max))
+                ore_residue = task.W_j % (n_max_local_j * h_max)
+                
+                if ore_residue > 1e-5:
+                    has_residuo = True
+                    calculated_tecnici = int(math.ceil(ore_residue / h_max))
+                    if n_max_local_j >= 4:
+                        tecnici_residuo = max(3, calculated_tecnici)
+                    else:
+                        tecnici_residuo = n_max_local_j
+                    days_residuo = 1
+                else:
+                    has_residuo = False
+                    tecnici_residuo = 0
+                    days_residuo = 0
                 
             profiles[task.ID_Task] = TaskWorkProfileV2(
                 days_pieni=days_pieni,
@@ -107,7 +121,8 @@ class Preprocessor:
                     vector.append(tecnici_residuo)
                 if not vector:
                     vector = [n_max_local_j]
-            task.size_weight_j = float(sum(vector))
+            pt = self.ctx.get_processed_task(task)
+            pt.size_weight_j = float(sum(vector))
             
         self.ctx.task_profiles_v2 = profiles
 
@@ -123,19 +138,20 @@ class Preprocessor:
                        f"hours={task.W_j} cap={cap_tecnici}")
 
         for task in self.ctx.request.tasks:
+            pt = self.ctx.get_processed_task(task)
             due_day = self._get_due_day_offset(task)
             if due_day is not None:
                 if due_day < 0:
-                    task.due_cal_idx = 0
+                    pt.due_cal_idx = 0
                     task.Local_Priority_Boost = 10.0
                     logger.debug(
                         f"[DUE-DATE-CLAMP] task={task.ID_Task} originalDueDate={task.Due_Date} "
                         f"clampedDueDay=0 boostedPriority=10.0"
                     )
                 else:
-                    task.due_cal_idx = due_day
+                    pt.due_cal_idx = due_day
             else:
-                task.due_cal_idx = None
+                pt.due_cal_idx = None
             
             fixed_day = self._get_fixed_day_offset(task)
             if fixed_day is not None and fixed_day == 0 and task.Local_Priority_Boost == 10.0:
@@ -156,30 +172,97 @@ class Preprocessor:
         
         residual_tasks = []
         for task in self.ctx.request.tasks:
+            pt = self.ctx.get_processed_task(task)
             is_second_month = False
             if task.ID_Task.endswith('_B'):
                 is_second_month = True
-            elif task.fixed_cal_idx is not None and task.fixed_cal_idx >= first_month_days:
+            elif pt.fixed_cal_idx is not None and pt.fixed_cal_idx >= first_month_days:
                 is_second_month = True
-            elif task.due_cal_idx is not None and task.due_cal_idx >= first_month_days:
+            elif pt.due_cal_idx is not None and pt.due_cal_idx >= first_month_days:
                 is_second_month = True
                 
             if is_second_month:
                 residual_tasks.append(task)
                 
         if residual_tasks:
-            mean_size = sum(t.size_weight_j for t in residual_tasks) / len(residual_tasks)
+            mean_size = sum(self.ctx.get_processed_task(t).size_weight_j for t in residual_tasks) / len(residual_tasks)
         else:
             mean_size = 0.0
             
         self.ctx.second_month_mean_size = mean_size
         for task in self.ctx.request.tasks:
-            task.second_month_mean_size = mean_size
+            pt = self.ctx.get_processed_task(task)
+            pt.second_month_mean_size = mean_size
         task_ids_str = ",".join(t.ID_Task for t in residual_tasks)
         report_second_month_mean(len(residual_tasks), mean_size, task_ids_str)
 
         # Gestione cantieri in trasferta (warning + straordinario automatico)
         self._process_trasferta_tasks()
+
+        # Stampa e registrazione del Report Preprocessing
+        self.print_preprocessing_report()
+
+    def print_preprocessing_report(self):
+        """Stampa un report deterministico e strutturato dei task processati."""
+        input_count = getattr(self.ctx, 'input_task_count', len(self.ctx.request.tasks))
+        active_count = len(self.ctx.request.tasks)
+        excluded_tasks = getattr(self.ctx, 'excluded_tasks', [])
+        excluded_count = len(excluded_tasks)
+        h_max = self.ctx.request.settings.H_max
+
+        lines = [
+            "\n" + "═" * 60,
+            " 📋 REPORT PREPROCESSING",
+            "═" * 60,
+            f"  - input_task_count:    {input_count}",
+            f"  - active_task_count:   {active_count}",
+            f"  - excluded_task_count: {excluded_count}",
+            "═" * 60,
+        ]
+
+        if excluded_tasks:
+            lines.append(" ❌ TASK ESCLUSI:")
+            for tid, reason in excluded_tasks:
+                lines.append(f"    • {tid}: {reason}")
+            lines.append("═" * 60)
+
+        lines.append(" ⚡ TASK ATTIVI:")
+        for task in self.ctx.request.tasks:
+            ore_req = task.W_j
+            tec_req = task.get_cap_tecnici(h_max)
+            if getattr(task, 'custom_vector', None) is not None:
+                vv = [x for x in task.custom_vector if x > 0]
+                if vv:
+                    tec_req = max(vv)
+
+            start_str = task.StartDate_User_j.split('T')[0] if task.StartDate_User_j else "nessuna"
+            due_str = task.Due_Date.split('T')[0] if task.Due_Date else "nessuna"
+            fixed_str = f"Fissa ({start_str}, dev {task.Max_Deviation_j or 0})" if task.IsFixed else "No"
+            preemption = getattr(task, 'PreemptionLock_j', False)
+            standby = getattr(task, 'Is_Standby', False)
+            trasferta = getattr(task, 'Is_Trasferta', False)
+
+            pt = self.ctx.get_processed_task(task)
+            start_idx = pt.fixed_cal_idx if (pt.fixed_cal_idx is not None) else 0
+            due_idx = pt.due_cal_idx if (pt.due_cal_idx is not None) else (self.ctx.horizon_days - 1)
+            workable_in_win = [d for d in self.ctx.workable_days if start_idx <= d <= due_idx]
+
+            lines.append(
+                f"  • Task ID: {task.ID_Task}\n"
+                f"    - ore_richieste: {ore_req:.1f}h | tecnici_richiesti: {tec_req}\n"
+                f"    - data_inizio: {start_str} | deadline: {due_str}\n"
+                f"    - fixed_date_window: {fixed_str}\n"
+                f"    - preemption_lock: {preemption} | standby: {standby} | trasferta: {trasferta}\n"
+                f"    - giorni_lavorativi_disponibili: {len(workable_in_win)}"
+            )
+        lines.append("═" * 60 + "\n")
+
+        report_msg = "\n".join(lines)
+        logger.info(report_msg)
+        try:
+            print(report_msg, flush=True)
+        except UnicodeEncodeError:
+            print(report_msg.encode('ascii', errors='replace').decode('ascii'), flush=True)
 
     def _process_trasferta_tasks(self):
         """
@@ -327,11 +410,12 @@ class Preprocessor:
             print(f"[AWAY-WINDOWS] task={task.ID_Task} required_days={req_days} allowed_starts={allowed_starts}", flush=True)
             print(f"[AWAY-WINDOWS] task={task.ID_Task} final_windows={len(allowed_windows)}", flush=True)
             
-            # Save to task attributes
-            task.required_consecutive_workable_days = req_days
-            task.allowed_away_start_days = allowed_starts
-            task.allowed_away_windows = allowed_windows
-            task.away_blocking_days_summary = sorted(list(all_blocking))
+            # Save to ProcessedTask (not TaskInput)
+            pt = self.ctx.get_processed_task(task)
+            pt.required_consecutive_workable_days = req_days
+            pt.allowed_away_start_days = allowed_starts
+            pt.allowed_away_windows = allowed_windows
+            pt.away_blocking_days_summary = sorted(list(all_blocking))
 
 
     def _calculate_horizon(self):
@@ -340,18 +424,8 @@ class Preprocessor:
         mm = int(self.ctx.request.start_date[2:])
         self.ctx.start_date = datetime.datetime(2000 + yy, mm, 1)
         
-        # Calcoliamo la fine del mese successivo (due mesi completi dall'inizio)
-        year = self.ctx.start_date.year
-        month = self.ctx.start_date.month
-        
-        end_month = month + 2
-        end_year = year
-        if end_month > 12:
-            end_month -= 12
-            end_year += 1
-            
-        end_date = datetime.datetime(end_year, end_month, 1)
-        self.ctx.horizon_days = (end_date - self.ctx.start_date).days
+        # Orizzonte temporale impostato a 45 giorni precisi (1 mese + 15 giorni cuscinetto)
+        self.ctx.horizon_days = 45
 
     def _calculate_day_indices(self):
         h_max_scaled = int(self.ctx.request.settings.H_max * self.ctx.scale)
@@ -441,7 +515,11 @@ class Preprocessor:
                     task.Local_Priority_Boost = 10.0
                     return 0
                 return val
-            except: pass
+            except Exception as parse_err:
+                logger.error(f"[PREPROCESS-DATE-ERROR] task={task.ID_Task} StartDate_User_j={task.StartDate_User_j} error={parse_err}")
+                if not hasattr(self.ctx, 'precheck_errors'):
+                    self.ctx.precheck_errors = []
+                self.ctx.precheck_errors.append(f"PRECHECK_INVALID [date_format]: Task {task.ID_Task} data d'inizio non valida ({task.StartDate_User_j}).")
         return None
 
     def _get_due_day_offset(self, task: TaskInput) -> Optional[int]:
@@ -449,18 +527,24 @@ class Preprocessor:
             try:
                 due_dt = datetime.datetime.fromisoformat(task.Due_Date.split('T')[0])
                 return (due_dt - self.ctx.start_date).days
-            except: pass
+            except Exception as parse_err:
+                logger.error(f"[PREPROCESS-DATE-ERROR] task={task.ID_Task} Due_Date={task.Due_Date} error={parse_err}")
+                if not hasattr(self.ctx, 'precheck_errors'):
+                    self.ctx.precheck_errors = []
+                self.ctx.precheck_errors.append(f"PRECHECK_INVALID [date_format]: Task {task.ID_Task} data di scadenza non valida ({task.Due_Date}).")
         return None
 
     def _normalize_fixed_starts(self):
         for task in self.ctx.request.tasks:
+            logger.info(f"[MODEL-BUILD-PHASE] ENTER phase=calendar_mapping task={task.ID_Task}")
+            pt = self.ctx.get_processed_task(task)
             if not task.StartDate_User_j:
-                task.fixed_cal_idx = None
-                task.fixed_work_idx = None
+                pt.preferred_cal_idx = None
+                pt.fixed_cal_idx = None
+                pt.fixed_work_idx = None
+                logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                 continue
-                
 
-                
             try:
                 requested_dt = datetime.datetime.fromisoformat(task.StartDate_User_j.split('T')[0])
                 cal_idx = (requested_dt - self.ctx.start_date).days
@@ -469,12 +553,14 @@ class Preprocessor:
                 if cal_idx < 0 or cal_idx >= self.ctx.horizon_days:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=OUT_OF_HORIZON status=ERROR")
                     task.StartDate_User_j = "1970-01-01"
+                    logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue
                 
                 # 2. Caso bloccato da time fence
                 if cal_idx < self.ctx.fence_day_index:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=TIME_FENCE_BLOCKED status=ERROR")
                     task.StartDate_User_j = "1970-01-01"
+                    logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue
 
                 # 3. Caso nessun giorno lavorabile nella finestra Max_Deviation_j
@@ -485,6 +571,7 @@ class Preprocessor:
                 if not workable_in_window:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=NO_WORKABLE_DAY_IN_WINDOW status=ERROR")
                     task.StartDate_User_j = "1970-01-01"
+                    logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue
                 
                 aligned_cal_idx = cal_idx
@@ -497,8 +584,13 @@ class Preprocessor:
                 
                 work_idx = self.ctx.workable_days.index(aligned_cal_idx)
                 
-                task.fixed_cal_idx = aligned_cal_idx
-                task.fixed_work_idx = work_idx
+                pt.preferred_cal_idx = aligned_cal_idx
+                if task.IsFixed:
+                    pt.fixed_cal_idx = aligned_cal_idx
+                    pt.fixed_work_idx = work_idx
+                else:
+                    pt.fixed_cal_idx = None
+                    pt.fixed_work_idx = None
                 
                 aligned_date = (self.ctx.start_date + datetime.timedelta(days=aligned_cal_idx)).strftime("%Y-%m-%d")
                 
@@ -508,7 +600,12 @@ class Preprocessor:
                 )
                 logger.info(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=NONE status=OK")
             except Exception as e:
-                logger.error(f"Errore normalizzazione fixed start per task {task.ID_Task}: {e}")
-                task.IsFixed = False
-                task.fixed_cal_idx = None
-                task.fixed_work_idx = None
+                logger.error(f"[FIXED-START-ERROR] task={task.ID_Task} error={e}", exc_info=True)
+                if not hasattr(self.ctx, 'precheck_errors'):
+                    self.ctx.precheck_errors = []
+                self.ctx.precheck_errors.append(
+                    f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task}: errore normalizzazione data fissa ({e})."
+                )
+                pt.fixed_cal_idx = None
+                pt.fixed_work_idx = None
+            logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")

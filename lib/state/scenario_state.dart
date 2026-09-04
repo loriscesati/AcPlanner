@@ -9,7 +9,6 @@ import '../services/excel_parser_service.dart';
 import 'data_state.dart';
 import 'solver_state.dart';
 import 'app_config_state.dart';
-import 'layout_state.dart' show ProjectDetail;
 import '../core/event_bus.dart';
 
 
@@ -35,9 +34,7 @@ class ScenarioState extends ChangeNotifier {
   bool get isLoading => _isLoading;
   Failure? get lastScenarioError => _lastScenarioError;
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: none (log only)
-  // POSSIBLE_DUPLICATE_WITH: none
+
   void traceFlowInvocation(String flow) {
     AppLogger.info('SCENARIO_STATE', '[FLOW_TRACE] flow=$flow activeScenario=${_activeScenario?.id} scenariosCount=${_scenarios.length}');
   }
@@ -125,9 +122,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: sets _isLoading, mutates _scenarios list, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none
+
   Future<void> init() async {
     await _runAsyncOperation<void>(
       action: () async {
@@ -141,9 +136,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState (orchestration), ScenarioModel (serialization)
-  // SIDE_EFFECTS: calculates current KPIs via KpiEngine, builds settings map, creates new ScenarioModel, calls ScenarioService.saveScenario, sets activeScenario, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: autoSave() (identical settings map and ScenarioModel construction)
+
   Future<bool> saveCurrentStateAsScenario({
     required String name,
     required DataState data,
@@ -175,9 +168,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState (orchestration)
-  // SIDE_EFFECTS: loads scenario via ScenarioService, mutates AppConfigState, mutates DataState, mutates SolverState, sets activeScenario, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none (orchestrates state loading)
+
   Future<bool> loadScenario({
     required String scenarioId,
     required DataState data,
@@ -219,10 +210,12 @@ class ScenarioState extends ChangeNotifier {
           solverDiagnostics: scenario.solverDiagnostics,
           backendKpis: scenario.backendKpis,
           backendGanttGrid: scenario.backendGanttGrid,
+          config: config,
+          data: data,
         );
 
         // Forza il ricalcolo dei KPI e della griglia Gantt sul backend basandosi sul piano caricato
-        await solver.recomputeKPIsFromServer();
+        await solver.recomputeKPIsFromServer(config, data);
 
         _activeScenario = scenario;
         AppLogger.info('SCENARIO_STATE', "Scenario $scenarioId caricato con successo nel workspace e KPI ricalcolati dal backend.");
@@ -233,9 +226,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState / ScenarioService
-  // SIDE_EFFECTS: loads source scenario, generates new ID and ScenarioModel, calls ScenarioService.saveScenario, refreshes scenario list, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: ScenarioService (could support deep copying natively)
+
   Future<bool> duplicateScenario({
     required String sourceScenarioId,
     required String newName,
@@ -318,9 +309,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: deletes scenario via ScenarioService, clears activeScenario, updates comparison selection, refreshes scenario list, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none
+
   Future<bool> deleteScenario(String scenarioId) async {
     return await _runAsyncOperation<bool>(
       action: () async {
@@ -340,9 +329,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: mutates _selectedScenarioIdsForComparison set, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none
+
   void toggleComparisonSelected(String scenarioId) {
     if (_selectedScenarioIdsForComparison.contains(scenarioId)) {
       _selectedScenarioIdsForComparison.remove(scenarioId);
@@ -354,25 +341,19 @@ class ScenarioState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: clears _selectedScenarioIdsForComparison set, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none
+
   void clearComparisonSelection() {
     _selectedScenarioIdsForComparison.clear();
     notifyListeners();
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: sets _activeScenario = null, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: none
+
   void clearActiveScenario() {
     _activeScenario = null;
     notifyListeners();
   }
 
-  // OWNER_CANDIDATE: ScenarioState (orchestration)
-  // SIDE_EFFECTS: deletes 'autosave_draft' via ScenarioService, resets AppConfigState/DataState/SolverState, clears activeScenario, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: individual state resets
+
   Future<void> resetWorkspace({
     required DataState data,
     required SolverState solver,
@@ -397,16 +378,12 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState
-  // SIDE_EFFECTS: calls ScenarioService.scenarioExists
-  // POSSIBLE_DUPLICATE_WITH: none
+
   Future<bool> hasAutoSaveDraft() async {
     return await _service.scenarioExists('autosave_draft');
   }
 
-  // OWNER_CANDIDATE: ExcelParserService
-  // SIDE_EFFECTS: builds exportable payload via ExcelParserService, triggers export methods, mutates lastScenarioError, triggers notifyListeners()
-  // POSSIBLE_DUPLICATE_WITH: ExcelParserService or dedicated export class
+
   Future<List<String>> exportData({
     required String format,
     required String targetPath,
@@ -452,9 +429,7 @@ class ScenarioState extends ChangeNotifier {
     );
   }
 
-  // OWNER_CANDIDATE: ScenarioState (orchestration)
-  // SIDE_EFFECTS: calculates current KPIs via KpiEngine, builds settings map, creates auto-save ScenarioModel, calls ScenarioService.saveScenario
-  // POSSIBLE_DUPLICATE_WITH: saveCurrentStateAsScenario() (almost identical settings serialization and ScenarioModel mapping)
+
   Future<void> autoSave({
     required DataState data,
     required SolverState solver,

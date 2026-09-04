@@ -11,7 +11,14 @@ class LabelIcon extends StatelessWidget {
       children: [
         Icon(icon, size: 18),
         const SizedBox(width: 12),
-        Text(label, style: const TextStyle(fontSize: 13)),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1,
+          ),
+        ),
       ],
     );
   }

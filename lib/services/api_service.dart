@@ -290,6 +290,24 @@ class ApiService {
     }
   }
 
+  Future<Result<bool>> stopOptimization(String jobId) async {
+    final url = '$baseUrl/optimize/stop/$jobId';
+    _logRequest('POST', url);
+    AppLogger.trace('API', '🌐 [HTTP REQUEST] - POST verso $url');
+    try {
+      final response = await _client.post(Uri.parse(url)).timeout(timeout);
+      AppLogger.trace('API', '✅ [HTTP RESPONSE] - Status Code: ${response.statusCode}');
+      if (response.statusCode == 200) {
+        return Result.success(true);
+      } else {
+        return Result.error(_parseError(response));
+      }
+    } catch (e) {
+      AppLogger.error('API', '🚨 [HTTP CRASH] - Errore durante la richiesta di stop: $e');
+      return Result.error('Errore di comunicazione durante la richiesta di interruzione', e);
+    }
+  }
+
   String _parseError(http.Response response) {
     try {
       final data = json.decode(response.body);
@@ -398,7 +416,7 @@ class ApiService {
 
   void validateIncomingPayload(Map<String, dynamic> data) {
     final status = data['status']?.toString();
-    if (status != 'done' && status != 'completed') return;
+    if (status != 'done' && status != 'completed' && status != 'OPTIMAL' && status != 'FEASIBLE' && status != 'success') return;
 
     if (!data.containsKey('kpis') || data['kpis'] is! Map) {
       throw PayloadInconsistencyException(

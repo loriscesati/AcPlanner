@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/app_logger.dart';
+import '../shared/app_notification.dart';
 import 'package:provider/provider.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'dart:math' as math;
@@ -22,29 +23,7 @@ import 'package:collection/collection.dart';
 import '../../models/planner_models.dart';
 import '../../theme.dart';
 
-/// Represents a selected cell in the Gantt chart.
-class GanttCellSelected {
-  final String taskId;
-  final DateTime date;
-  final int colIndex;
 
-  const GanttCellSelected({
-    required this.taskId,
-    required this.date,
-    required this.colIndex,
-  });
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is GanttCellSelected &&
-          taskId == other.taskId &&
-          date == other.date &&
-          colIndex == other.colIndex;
-
-  @override
-  int get hashCode => Object.hash(taskId, date, colIndex);
-}
 
 class GanttChart extends StatefulWidget {
   final GanttLayoutResult layout;
@@ -119,24 +98,25 @@ class _GanttChartState extends State<GanttChart> {
     });
   }
 
-  /// Returns true if [a] and [b] have the same custom_vector (both null, or listEquals).
-  bool _areVectorsCompatible(List<int>? a, List<int>? b) {
-    if (a == null && b == null) return true;
-    if (a == null || b == null) return false;
+  /// Returns true if [a] and [b] have the same vector.
+  bool _areVectorsCompatible(List<int> a, List<int> b) {
     return const ListEquality<int>().equals(a, b);
   }
 
-  /// Computes the set of task IDs whose custom_vector is compatible with [source].
+  /// Computes the set of task IDs whose workforce vector is compatible with [source].
   Set<String> _computeCompatibleIds(
     TaskModel source,
     List<TaskModel> allTasks,
+    double hMax,
+    double overtimeLimit,
   ) {
+    final sourceVector = source.calculateRequiredWorkforceVector(hMax: hMax, overtimeLimit: overtimeLimit);
     return allTasks
-        .where(
-          (taskItem) =>
-              taskItem.id != source.id &&
-              _areVectorsCompatible(taskItem.customVector, source.customVector),
-        )
+        .where((taskItem) {
+          if (taskItem.id == source.id) return false;
+          final taskVector = taskItem.calculateRequiredWorkforceVector(hMax: hMax, overtimeLimit: overtimeLimit);
+          return _areVectorsCompatible(taskVector, sourceVector);
+        })
         .map((taskItem) => taskItem.id)
         .toSet();
   }
@@ -264,6 +244,14 @@ class _GanttChartState extends State<GanttChart> {
     }
   }
 
+  void _notifyReadOnlyConsultative() {
+    AppNotification.showInfo(
+      context,
+      "Schedulazione in sola lettura consultiva (calcolata da OR-Tools). Modifica vincoli e date nel pannello laterale ed avvia un nuovo calcolo.",
+      duration: const Duration(seconds: 3),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedTaskId = context.select<SolverState, String?>(
@@ -279,8 +267,9 @@ class _GanttChartState extends State<GanttChart> {
     final allTasks = context.select<DataState, List<TaskModel>>(
       (dataState) => dataState.tasks,
     );
+    final config = context.watch<AppConfigState>();
     final swapCompatibleIds = swapSource != null
-        ? _computeCompatibleIds(swapSource, allTasks)
+        ? _computeCompatibleIds(swapSource, allTasks, config.hMax, config.overtimeLimit)
         : null;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -298,19 +287,22 @@ class _GanttChartState extends State<GanttChart> {
         final double totalHeight = _currentLayout.days.length * rowHeight;
         final double totalWidth = _currentLayout.totalCols * colWidth;
 
-        final paintChild = RepaintBoundary(
-          key: ValueKey(_currentLayout),
-          child: CustomPaint(
-            size: Size(totalWidth, totalHeight),
-            painter: GanttTasksPainter(
-              layout: _currentLayout,
-              colWidth: colWidth,
-              rowHeight: rowHeight,
-              selectedTaskId: selectedTaskId,
-              selectedCells: _selectedCells,
-              colorScheme: Theme.of(context).colorScheme,
-              swapSourceTaskId: swapSource?.id,
-              swapCompatibleIds: swapCompatibleIds,
+        final paintChild = GestureDetector(
+          onPanStart: (_) => _notifyReadOnlyConsultative(),
+          child: RepaintBoundary(
+            key: ValueKey(_currentLayout),
+            child: CustomPaint(
+              size: Size(totalWidth, totalHeight),
+              painter: GanttTasksPainter(
+                layout: _currentLayout,
+                colWidth: colWidth,
+                rowHeight: rowHeight,
+                selectedTaskId: selectedTaskId,
+                selectedCells: _selectedCells,
+                colorScheme: Theme.of(context).colorScheme,
+                swapSourceTaskId: swapSource?.id,
+                swapCompatibleIds: swapCompatibleIds,
+              ),
             ),
           ),
         );
@@ -577,18 +569,23 @@ class _GanttChartState extends State<GanttChart> {
                                             .firstWhereOrNull(
                                               (taskModel) => taskModel.id == cell.taskId,
                                             );
-                                        final bool isTargetCompatible = targetTask != null &&
-                                            _areVectorsCompatible(
-                                              currentSwapSource.customVector,
-                                              targetTask.customVector,
-                                            ) &&
-                                            currentSwapSource.id !=
-                                                targetTask.id;
+                                        bool isTargetCompatible = false;
+                                        if (targetTask != null) {
+                                          final config = context.read<AppConfigState>();
+                                          final sourceVec = currentSwapSource.calculateRequiredWorkforceVector(
+                                              hMax: config.hMax, overtimeLimit: config.overtimeLimit);
+                                          final targetVec = targetTask.calculateRequiredWorkforceVector(
+                                              hMax: config.hMax, overtimeLimit: config.overtimeLimit);
+                                          isTargetCompatible = _areVectorsCompatible(sourceVec, targetVec) &&
+                                              currentSwapSource.id != targetTask.id;
+                                        }
 
-                                        if (isTargetCompatible) {
+                                        if (isTargetCompatible && targetTask != null) {
                                           // Esegui lo swap!
                                           final swapped = solver.executeSwap(
                                             targetTask,
+                                            config,
+                                            context.read<DataState>(),
                                           );
                                           if (swapped) {
                                             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -600,20 +597,10 @@ class _GanttChartState extends State<GanttChart> {
                                               'GANTT',
                                               '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
                                             );
-                                            ScaffoldMessenger.of(
+                                            AppNotification.showSuccess(
                                               context,
-                                            ).showSnackBar(
-                                              SnackBar(
-                                                content: Text(
-                                                  'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
-                                                ),
-                                                backgroundColor: const Color(
-                                                  0xFF2E7D32,
-                                                ),
-                                                duration: const Duration(
-                                                  seconds: 3,
-                                                ),
-                                              ),
+                                              'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
+                                              duration: const Duration(seconds: 3),
                                             );
                                           }
                                           return;
@@ -726,6 +713,8 @@ class _GanttChartState extends State<GanttChart> {
                           ),
                         ),
                       ),
+
+
 
                       // Zoom Controller
                       Positioned(
@@ -998,14 +987,9 @@ class _GanttChartState extends State<GanttChart> {
         ),
       );
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            "Cantiere ${task.id} fissato per iniziare il ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
-          ),
-          backgroundColor: Colors.orange[800],
-          duration: const Duration(seconds: 4),
-        ),
+      AppNotification.showWarning(
+        context,
+        "Cantiere ${task.id} fissato per iniziare il ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
       );
     }
   }
@@ -1040,14 +1024,9 @@ class _GanttChartState extends State<GanttChart> {
         ),
       );
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            "Scadenza cantiere ${task.id} impostata al ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
-          ),
-          backgroundColor: Colors.orange[800],
-          duration: const Duration(seconds: 4),
-        ),
+      AppNotification.showWarning(
+        context,
+        "Scadenza cantiere ${task.id} impostata al ${picked.day}/${picked.month}/${picked.year}. In attesa di ottimizzazione.",
       );
     }
   }
@@ -1056,11 +1035,27 @@ class _GanttChartState extends State<GanttChart> {
     final data = context.read<DataState>();
     final solver = context.read<SolverState>();
     if (!data.isDataLoaded) return [];
-    return data.tasks
-        .where(
-          (task) => task.oreTot > 0 && solver.getPianificate(task.id) == 0.0,
-        )
-        .toList();
+
+    final schedule = solver.schedule ?? [];
+    
+    // Raccogliamo le date visibili formattandole per evitare problemi di fuso orario/ore
+    final visibleDateStrings = widget.layout.days
+        .map((c) => "${c.date.year}-${c.date.month.toString().padLeft(2, '0')}-${c.date.day.toString().padLeft(2, '0')}")
+        .toSet();
+
+    return data.tasks.where((task) {
+      if (task.oreTot <= 0) return false;
+
+      // Un cantiere è considerato "Non Pianificato (WIP)" in questa vista se non ha
+      // nemmeno un'ora assegnata all'interno delle date attualmente visibili.
+      final hasVisibleHours = schedule.any((entry) {
+        if (entry.taskId != task.id || entry.hours <= 0) return false;
+        final dateStr = "${entry.date.year}-${entry.date.month.toString().padLeft(2, '0')}-${entry.date.day.toString().padLeft(2, '0')}";
+        return visibleDateStrings.contains(dateStr);
+      });
+
+      return !hasVisibleHours;
+    }).toList();
   }
 
   Widget _buildWipPanel(BuildContext context, List<TaskModel> unplannedTasks) {
@@ -1100,14 +1095,18 @@ class _GanttChartState extends State<GanttChart> {
                       size: 20,
                     ),
                     const SizedBox(width: 12),
-                    Text(
-                      "Cantieri Non Pianificati (WIP)",
-                      style: TextStyle(
-                        fontFamily: 'Neuropol',
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: colorScheme.onSurface,
-                        letterSpacing: 0.2,
+                    Flexible(
+                      child: Text(
+                        "Cantieri Non Pianificati (WIP)",
+                        style: TextStyle(
+                          fontFamily: 'Neuropol',
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: colorScheme.onSurface,
+                          letterSpacing: 0.2,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1381,20 +1380,26 @@ class _WipTaskCardState extends State<_WipTaskCard> {
     );
   }
 
-  bool _areVectorsCompatible(List<int>? a, List<int>? b) {
-    if (a == null && b == null) return true;
-    if (a == null || b == null) return false;
+  bool _areVectorsCompatible(List<int> a, List<int> b) {
     return const ListEquality<int>().equals(a, b);
   }
 
   void _showWipContextMenu(BuildContext context, Offset position) {
     final solver = context.read<SolverState>();
+    final config = context.read<AppConfigState>();
     final task = widget.task;
     final swapSource = solver.swapSource;
     final bool isSwapActive = swapSource != null;
-    final bool isCompatible = isSwapActive &&
-        _areVectorsCompatible(swapSource.customVector, task.customVector) &&
-        swapSource.id != task.id;
+    
+    bool isCompatible = false;
+    if (isSwapActive) {
+      final sourceVector = swapSource.calculateRequiredWorkforceVector(
+          hMax: config.hMax, overtimeLimit: config.overtimeLimit);
+      final targetVector = task.calculateRequiredWorkforceVector(
+          hMax: config.hMax, overtimeLimit: config.overtimeLimit);
+      isCompatible = _areVectorsCompatible(sourceVector, targetVector) &&
+          swapSource.id != task.id;
+    }
 
     showMenu(
       context: context,
@@ -1410,18 +1415,16 @@ class _WipTaskCardState extends State<_WipTaskCard> {
             enabled: isCompatible,
             onTap: () {
               if (isCompatible) {
-                final swapped = solver.executeSwap(task);
+                final swapped = solver.executeSwap(task, config, context.read<DataState>());
                 if (swapped) {
                   AppLogger.info(
                     'GANTT',
                     '[SWAP_DONE_WIP] source=${swapSource.id} target=${task.id}',
                   );
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Date scambiate: ${swapSource.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
-                      ),
-                    ),
+                  AppNotification.showSuccess(
+                    context,
+                    'Date scambiate: ${swapSource.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
+                    duration: const Duration(seconds: 3),
                   );
                 }
               }

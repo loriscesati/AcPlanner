@@ -4,6 +4,61 @@ import '../core/app_logger.dart';
 
 /// Rappresenta un cantiere/task caricato dall'utente.
 /// Contiene i campi per la data inizio forzata (isFixed, startDateUserJ, maxDeviationJ).
+
+/// Represents a selected cell in the Gantt chart.
+class GanttCellSelected {
+  final String taskId;
+  final DateTime date;
+  final int colIndex;
+
+  const GanttCellSelected({
+    required this.taskId,
+    required this.date,
+    required this.colIndex,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GanttCellSelected &&
+          taskId == other.taskId &&
+          date == other.date &&
+          colIndex == other.colIndex;
+
+  @override
+  int get hashCode => Object.hash(taskId, date, colIndex);
+}
+
+class ProjectDetail {
+  final String id;
+  final double plannedHours;
+  final double totalHours;
+  final bool isStarted;
+  final bool isCompletedReal;
+  final bool isCompletedSolver;
+  final double progressReal;
+  final String? dueDate;
+  final int workingDaysNeeded;
+  final int workingDaysPlanned;
+
+  double get progress => progressReal.clamp(0.0, 1.0);
+  
+  bool get isEomOverride => isCompletedSolver && !isCompletedReal;
+
+  ProjectDetail({
+    required this.id,
+    required this.plannedHours,
+    required this.totalHours,
+    required this.isStarted,
+    required this.isCompletedReal,
+    required this.isCompletedSolver,
+    required this.progressReal,
+    this.dueDate,
+    this.workingDaysNeeded = 0,
+    this.workingDaysPlanned = 0,
+  });
+}
+
 class TaskModel {
   final String id;
   final double wJ; // Ore totali (dal file Excel)
@@ -166,6 +221,9 @@ class TaskModel {
   double get hours => wJ;
   double get oreTot => hours;
 
+  /// Ritorna il numero massimo di tecnici per questo cantiere, usando nMaxLocalJ se presente oppure il valore teorico (1 se hours < hMax, altrimenti 2).
+  int effectiveNMaxLocal(double hMax) => nMaxLocalJ ?? (hours < hMax ? 1 : 2);
+
   List<int> calculateRequiredWorkforceVector({
     required double hMax,
     double overtimeLimit = 0.0,
@@ -175,7 +233,7 @@ class TaskModel {
     if (!rawTheoretical && !ignoreCustom && customVector != null && customVector!.isNotEmpty) {
       return customVector!;
     }
-    final int capTecnici = nMaxLocalJ ?? (hours < hMax ? 1 : 2);
+    final int capTecnici = effectiveNMaxLocal(hMax);
     final double capacityPerDay = capTecnici * hMax;
 
     if (capacityPerDay <= 0) return [];
@@ -211,11 +269,15 @@ class TaskModel {
     String? id,
     double? wJ,
     String? dueDate,
+    bool clearDueDate = false,
     int? priorita,
     bool? isFixed,
     int? nMaxLocalJ,
+    bool clearNMaxLocalJ = false,
     String? startDateUserJ,
+    bool clearStartDateUserJ = false,
     String? deadlineJ,
+    bool clearDeadlineJ = false,
     String? idCommessa,
     String? idLavorazione,
     int? nTecnici,
@@ -239,12 +301,12 @@ class TaskModel {
     return TaskModel(
       id: id ?? this.id,
       wJ: wJ ?? this.wJ,
-      dueDate: dueDate ?? this.dueDate,
+      dueDate: clearDueDate ? null : (dueDate ?? this.dueDate),
       priorita: priorita ?? this.priorita,
       isFixed: isFixed ?? this.isFixed,
-      nMaxLocalJ: nMaxLocalJ ?? this.nMaxLocalJ,
-      startDateUserJ: startDateUserJ ?? this.startDateUserJ,
-      deadlineJ: deadlineJ ?? this.deadlineJ,
+      nMaxLocalJ: clearNMaxLocalJ ? null : (nMaxLocalJ ?? this.nMaxLocalJ),
+      startDateUserJ: clearStartDateUserJ ? null : (startDateUserJ ?? this.startDateUserJ),
+      deadlineJ: clearDeadlineJ ? null : (deadlineJ ?? this.deadlineJ),
       idCommessa: idCommessa ?? this.idCommessa,
       idLavorazione: idLavorazione ?? this.idLavorazione,
       nTecnici: nTecnici ?? this.nTecnici,
@@ -336,6 +398,96 @@ class TaskModel {
       return value;
     }
     return [];
+  }
+
+  /// Restituisce [true] se il cantiere soddisfa tutti i requisiti per
+  /// essere matematicamente frammentabile dal solutore (A1, A2, A3).
+  bool canBeSplit(
+    int maxTechnicians,
+    double hMax,
+    double overtimeLimit,
+    List<TaskModel> allTasks,
+    Map<DateTime, DayCapacityModifiers> modifiers,
+  ) {
+    // 1. Filtri Base Bloccanti
+    if (!isFixed || (isTrasferta ?? false) || preemptionLock || startDateUserJ == null) {
+      return false;
+    }
+    
+    // 2. Filtro Durata
+    final vector = calculateRequiredWorkforceVector(
+      hMax: hMax,
+      overtimeLimit: overtimeLimit,
+    );
+    if (vector.length <= 1) return false;
+    
+    final startDate = DateTime.tryParse(startDateUserJ!);
+    if (startDate == null) return false;
+    
+    // 3. Check Saturazione nei giorni successivi
+    DateTime currentDay = startDate;
+    int dayCount = 0;
+    
+    while (dayCount < vector.length) {
+      // Ignora i weekend
+      if (currentDay.weekday != DateTime.saturday && currentDay.weekday != DateTime.sunday) {
+        // Ignora il giorno stesso di inizio (saturazione lì è errore, non frammentazione)
+        if (dayCount > 0) {
+          final dailyModifier = modifiers[DateTime(currentDay.year, currentDay.month, currentDay.day)];
+          
+          if (dailyModifier != null && dailyModifier.chiusuraAziendale) {
+             // La chiusura aziendale scarta il giorno e non aumenta dayCount,
+             // andiamo avanti al prossimo giorno per allocare il blocco
+             currentDay = currentDay.add(const Duration(days: 1));
+             continue;
+          }
+          
+          int maxCap = maxTechnicians;
+          if (dailyModifier != null) {
+            maxCap = (maxCap - dailyModifier.tecnicoIndisponibile).clamp(0, 999);
+          }
+          
+          // Somma capacità fissa degli ALTRI cantieri a data fissa (isFixed == true) in questo stesso giorno
+          int usedCap = 0;
+          for (final otherTask in allTasks) {
+            if (otherTask.id == id || !otherTask.isFixed || otherTask.startDateUserJ == null) continue;
+            final otherStart = DateTime.tryParse(otherTask.startDateUserJ!);
+            if (otherStart == null) continue;
+            
+            final otherVector = otherTask.calculateRequiredWorkforceVector(
+              hMax: hMax, overtimeLimit: overtimeLimit);
+            
+            int diffDays = currentDay.difference(otherStart).inDays;
+            if (diffDays >= 0) {
+              // Trova a che indice del vettore corrisponde 'currentDay' per 'otherTask'
+              int otherWorkingDayIndex = 0;
+              DateTime tempDate = otherStart;
+              while (tempDate.isBefore(currentDay)) {
+                if (tempDate.weekday != DateTime.saturday && tempDate.weekday != DateTime.sunday) {
+                  final tempMod = modifiers[DateTime(tempDate.year, tempDate.month, tempDate.day)];
+                  if (tempMod == null || !tempMod.chiusuraAziendale) {
+                    otherWorkingDayIndex++;
+                  }
+                }
+                tempDate = tempDate.add(const Duration(days: 1));
+              }
+              if (otherWorkingDayIndex < otherVector.length) {
+                usedCap += otherVector[otherWorkingDayIndex];
+              }
+            }
+          }
+          
+          // Se la capacità residua in questo giorno non basta per coprire il requisito del task, si frammenta
+          if ((maxCap - usedCap) < vector[dayCount]) {
+            return true; // Saturazione trovata, consenso alla frammentazione!
+          }
+        }
+        dayCount++;
+      }
+      currentDay = currentDay.add(const Duration(days: 1));
+    }
+    
+    return false;
   }
 }
 
@@ -480,7 +632,7 @@ class ScheduleEntry {
       'technician_id': technicianId,
       'task_id': taskId,
       'hours': hours,
-      'working_days_needed': workingDaysNeeded,
+'working_days_needed': workingDaysNeeded,
       'working_days_planned': workingDaysPlanned,
       'is_completed_real': isCompletedReal,
       'is_completed_solver': isCompletedSolver,
@@ -528,24 +680,41 @@ class SolverParameterMetadata {
   }
 }
 
+/// Registry dei metadati solver utilizzato dal client Flutter.
+///
+/// **Architettura SSOT:**
+/// La fonte canonica di default, min, max, step e visible_in_ui è
+/// `backend/models.py` → `SOLVER_SETTINGS_REGISTRY`.
+///
+/// La lista [parameters] qui sotto è un **fallback di bootstrap** usato
+/// solo all'avvio offline o prima della prima sincronizzazione REST.
+/// I valori vengono sovrascritti da [updateFromSolverRegistry] o
+/// [updateFromMetadataList] alla prima connessione col backend.
+///
+/// Non modificare i valori di questa lista senza prima allineare il backend.
 class SolverMetadataRegistry {
+  /// Fallback di bootstrap: sovrascritto dal backend alla prima sync.
+  /// Vedi doc di classe per il ruolo architetturale.
   static final List<SolverParameterMetadata> parameters = [
+
     SolverParameterMetadata(
       key: 'weight_multi_block_penalty',
-      name: 'Continuità Lavoro',
-      defaultValue: -10000000,
-      min: -15000000,
-      max: -5000000,
+      name: 'Penalità Frammentazione',
+      defaultValue: -500000000,
+      min: -2500000000,
+      max: -50000000,
+      step: 25000000,
       category: 'Logistica e Continuità',
       description:
-          'Più alto è il valore, più il sistema eviterà di spezzare i cantieri in giorni diversi.',
+          'Malus applicato quando un cantiere viene spezzato in blocchi non adiacenti per vincoli di capacità.',
     ),
     SolverParameterMetadata(
       key: 'weight_week_homogeneity_penalty',
       name: 'Bilanciamento Settimanale',
-      defaultValue: -2000,
-      min: -4000,
+      defaultValue: -1000,
+      min: -10000,
       max: 0,
+      step: 500,
       category: 'Logistica e Continuità',
       description:
           'Evita sbalzi di carico: mantiene il lavoro costante tra una settimana e l\'altra.',
@@ -553,9 +722,10 @@ class SolverMetadataRegistry {
     SolverParameterMetadata(
       key: 'completion_bonus',
       name: 'Completamento Cantiere',
-      defaultValue: 1000000,
-      min: 500000,
-      max: 10000000,
+      defaultValue: 10000000,
+      min: 5000000,
+      max: 12000000,
+      step: 500000,
       category: 'Obiettivi e Scadenze',
       description:
           'Importanza data al finire completamente un lavoro rispetto a lasciarlo parzialmente fatto.',
@@ -563,29 +733,22 @@ class SolverMetadataRegistry {
     SolverParameterMetadata(
       key: 'hourly_base',
       name: 'Saturazione Tecnici',
-      defaultValue: 40000,
+      defaultValue: 46000,
       min: 20000,
-      max: 50000,
+      max: 70000,
+      step: 1000,
       category: 'Efficienza e Performance',
       description:
           'Incoraggia il sistema a sfruttare al massimo tutte le ore disponibili dei tecnici.',
     ),
-    SolverParameterMetadata(
-      key: 'compaction_penalty',
-      name: 'Velocità Esecuzione',
-      defaultValue: -1500,
-      min: -5000,
-      max: 0,
-      category: 'Efficienza e Performance',
-      description:
-          'Spinge il sistema a chiudere i cantieri il prima possibile invece di diluirli nel mese.',
-    ),
+
     SolverParameterMetadata(
       key: 'weightperfectfitbonus',
       name: 'Evita Weekend',
-      defaultValue: 3000,
+      defaultValue: 5000,
       min: 0,
-      max: 5000,
+      max: 15000,
+      step: 500,
       category: 'Logistica e Continuità',
       description:
           'Premia i cantieri che iniziano e finiscono durante la settimana.',
@@ -593,23 +756,26 @@ class SolverMetadataRegistry {
     SolverParameterMetadata(
       key: 'weight_delay_penalty',
       name: 'Priorità Scadenze',
-      defaultValue: -1000,
+      defaultValue: -5000,
       min: -20000,
       max: 0,
+      step: 500,
       category: 'Obiettivi e Scadenze',
       description:
           'Quanto il sistema deve sforzarsi di rispettare la data di fine prevista.',
     ),
+
     // Motore
     SolverParameterMetadata(
       key: 'max_time_in_seconds',
       name: 'Time Limit (Secondi)',
-      defaultValue: 60,
-      min: 30,
-      max: 120,
+      defaultValue: 180,
+      min: 60,
+      max: 900,
+      step: 60,
       category: 'Motore',
       description:
-          'Tempo massimo di calcolo concesso al solver per cercare la soluzione migliore. Ad esempio, a 60 secondi consente di ottenere un\'ottima pianificazione bilanciata senza attendere troppo tempo.',
+          'Tempo massimo di calcolo concesso al solver per cercare la soluzione migliore.',
     ),
     SolverParameterMetadata(
       key: 'relative_gap_limit',
@@ -617,9 +783,10 @@ class SolverMetadataRegistry {
       defaultValue: 0.005,
       min: 0.0001,
       max: 0.01,
+      step: 0.0005,
       category: 'Motore',
       description:
-          'Distanza percentuale massima tollerata rispetto all\'ottimo matematico teorico. Ad esempio, a 0.005 (0.5%) indica al solver di fermarsi non appena trova una soluzione che è distante al massimo lo 0.5% dall\'ottimo assoluto.',
+          'Distanza percentuale massima tollerata rispetto all\'ottimo matematico teorico.',
     ),
   ];
 
@@ -796,6 +963,77 @@ class SolverMetadataRegistry {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Normalizzazione legacy (boundary di caricamento da disco)
+// ---------------------------------------------------------------------------
+//
+// Queste funzioni sono un adattamento di compatibilità per valori salvati
+// nelle SharedPreferences prima di un cambio di contratto backend.
+// NON rappresentano una seconda fonte di verità.
+//
+// La validazione autoritativa avviene nel backend via Pydantic
+// (vincoli `ge`, `le`, `multiple_of` su GlobalSettings).
+//
+// Flutter normalizza al caricamento solo per evitare errori HTTP 422
+// quando l'utente riapre l'app con un profilo salvato pre-aggiornamento.
+// ---------------------------------------------------------------------------
+
+/// Quantizza [v] al multiplo di [step] più vicino (arrotondamento verso il
+/// basso in caso di parità). Usata solo al boundary di caricamento legacy.
+num _quantizeToStep(num v, num step) {
+  if (step <= 0) return v;
+  final double kFloat = (v / step).toDouble();
+  final int kFloor = kFloat.floor();
+  final int kCeil = kFloat.ceil();
+
+  final num vLower = kFloor * step;
+  final num vUpper = kCeil * step;
+
+  final double distLower = (v - vLower).abs().toDouble();
+  final double distUpper = (vUpper - v).abs().toDouble();
+
+  const double eps = 1e-9;
+  if ((distLower - distUpper).abs() < eps) {
+    return vLower;
+  } else if (distLower < distUpper) {
+    return vLower;
+  } else {
+    return vUpper;
+  }
+}
+
+/// Coersce il tipo numerico per allinearlo al tipo del default nel metadata.
+dynamic _coerceToMetadataType(num v, dynamic defaultValue) {
+  if (defaultValue is double) {
+    final double doubleVal = v.toDouble();
+    return double.parse(doubleVal.toStringAsFixed(6));
+  } else if (defaultValue is int) {
+    return v.round();
+  }
+  return v;
+}
+
+/// Normalizza un valore letto da disco: clamp + quantizzazione + coercizione tipo.
+/// Applicata solo al boundary di caricamento (fromJson), mai in runtime.
+dynamic _normalizeValue(dynamic val, SolverParameterMetadata meta) {
+  if (val is! num || meta.min is! num || meta.max is! num) return val;
+  final num min = meta.min as num;
+  final num max = meta.max as num;
+  final num step = meta.step;
+
+  // 1. Clamp iniziale nel range [min, max]
+  num v = val.clamp(min, max);
+
+  // 2. Quantizzazione alla griglia k * step (multipli esatti di step)
+  v = _quantizeToStep(v, step);
+
+  // 3. Clamp finale dopo quantizzazione
+  v = v.clamp(min, max);
+
+  // 4. Conservazione tipo e pulizia precisione floating-point
+  return _coerceToMetadataType(v, meta.defaultValue);
+}
+
 class SolverWeightsConfig {
   final Map<String, dynamic> _values;
 
@@ -821,7 +1059,7 @@ class SolverWeightsConfig {
         } else if (meta.deprecated) {
           print("[SOLVER-TUNING-GUARDRAIL] deprecated_ignored=$key");
         } else {
-          _values[key] = val;
+          _values[key] = _normalizeValue(val, meta);
         }
       });
     }
@@ -850,23 +1088,31 @@ class SolverWeightsConfig {
   int get version => getValue('version') as int? ?? currentVersion;
   int get settingsVersion => getValue('settings_version') as int? ?? 1;
 
-  // Getter tipizzati per i pesi attivi
+  // Getter tipizzati per i pesi attivi.
+  //
+  // I fallback inline (es. `?? -500000`) devono rispecchiare i default
+  // definiti in backend/models.py → SOLVER_SETTINGS_REGISTRY.
+  // Servono come safety net per l'avvio offline quando il registry
+  // locale non è ancora stato popolato dal backend.
+
   int get weightMultiBlockPenalty =>
-      (getValue('weight_multi_block_penalty') as num?)?.toInt() ?? -15000;
+      (getValue('weight_multi_block_penalty') as num?)?.toInt() ?? -250000000;
   int get weightWeekHomogeneityPenalty =>
-      (getValue('weight_week_homogeneity_penalty') as num?)?.toInt() ?? -800;
+      (getValue('weight_week_homogeneity_penalty') as num?)?.toInt() ?? -50000;
   int get completionBonus =>
-      (getValue('completion_bonus') as num?)?.toInt() ?? 5000000;
-  int get hourlyBase => (getValue('hourly_base') as num?)?.toInt() ?? 500;
-  int get compactionPenalty =>
-      (getValue('compaction_penalty') as num?)?.toInt() ?? -2000;
+      (getValue('completion_bonus') as num?)?.toInt() ?? 500000000;
+  int get hourlyBase => (getValue('hourly_base') as num?)?.toInt() ?? 50000;
+
+  // Nota: la chiave 'weightperfectfitbonus' non segue la convenzione snake_case
+  // per compatibilità storica col backend. Non rinominare.
   int get weightPerfectFitBonus =>
-      (getValue('weightperfectfitbonus') as num?)?.toInt() ?? 1000;
+      (getValue('weightperfectfitbonus') as num?)?.toInt() ?? 1000000;
   int get weightDelayPenalty =>
-      (getValue('weight_delay_penalty') as num?)?.toInt() ?? -1000;
+      (getValue('weight_delay_penalty') as num?)?.toInt() ?? -10000000;
+
 
   int get maxTimeInSeconds =>
-      (getValue('max_time_in_seconds') as num?)?.toInt() ?? 60;
+      (getValue('max_time_in_seconds') as num?)?.toInt() ?? 180;
   double get relativeGapLimit =>
       (getValue('relative_gap_limit') as num?)?.toDouble() ?? 0.005;
 

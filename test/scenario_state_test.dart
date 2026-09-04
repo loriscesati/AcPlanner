@@ -35,14 +35,15 @@ void main() {
     when(mockSettingsService.getWeightsConfig()).thenReturn(null);
     when(mockSettingsService.getOvertimeLimit()).thenReturn(null);
 
-    appConfigState = AppConfigState(settingsService: mockSettingsService);
+    appConfigState = AppConfigState(
+      settingsService: mockSettingsService,
+      apiService: MockApiService(),
+    );
     dataState = DataState();
     solverState = SolverState(
       apiService: MockApiService(),
-      backendManager: MockBackendManager(),
     );
-    solverState.setDependencies(appConfigState, dataState);
-    solverState.forceRecalculate();
+    solverState.forceRecalculate(appConfigState, dataState);
   });
 
   tearDown(() {

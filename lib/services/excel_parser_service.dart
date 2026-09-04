@@ -4,7 +4,6 @@ import 'package:excel/excel.dart';
 import 'package:archive/archive.dart';
 import '../models/planner_models.dart';
 import '../core/app_logger.dart';
-import '../state/layout_state.dart' show ProjectDetail;
 import '../widgets/gantt/gantt_layout_engine.dart';
 import 'package:collection/collection.dart';
 

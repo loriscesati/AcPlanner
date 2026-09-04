@@ -26,6 +26,12 @@ from core.solver.schedule_extractor import ScheduleExtractor
 
 logger = logging.getLogger(__name__)
 
+import os
+print(
+    f"[SOLVER-ENGINE-LOADED] file={__file__} pid={os.getpid()} cwd={os.getcwd()}",
+    flush=True,
+)
+
 class PlanningSolver:
     """Orchestratore dell'ottimizzazione."""
 
@@ -51,6 +57,45 @@ class PlanningSolver:
         self.preprocessor = preprocessor_class(self.ctx)
         self.model_builder = model_builder_class(self.ctx)
         self.objective_builder = objective_builder_class(self.ctx)
+
+    def _validate_pre_builder(self) -> List[str]:
+        """
+        Validazione pre-builder per verificare gli invarianti dati prima della costruzione del modello CP-SAT.
+        Evita che dati di input non validi o non mappati giungano al builder sollevando TypeError (int + None).
+        """
+        errors = []
+        for task in self.ctx.request.tasks:
+            pt = self.ctx.get_processed_task(task)
+            if pt is None:
+                logger.error(f"[PRE-BUILDER-INVALID] task_id={task.ID_Task} reason=PROCESSED_TASK_NONE")
+                errors.append(f"PRECHECK_INVALID [processed_task]: Task {task.ID_Task} non possiede record preprocessato valido (pt is None).")
+                continue
+
+            profile = self.ctx.task_profiles_v2.get(task.ID_Task)
+            duration = (profile.days_pieni if profile else 0) + (1 if (profile and profile.has_residuo) else 0)
+            
+            if duration <= 0:
+                logger.error(
+                    f"[PRE-BUILDER-INVALID] task_id={task.ID_Task} reason=DURATION_ZERO "
+                    f"fixed_date={task.StartDate_User_j} preferred_date={task.StartDate_User_j} deadline={task.Due_Date} "
+                    f"fixed_start_idx={pt.fixed_cal_idx} preferred_cal_idx={pt.preferred_cal_idx} deadline_cal_idx={pt.due_cal_idx} "
+                    f"duration_days={duration} horizon_start_idx=0 horizon_end_idx={self.ctx.horizon_days - 1}"
+                )
+                errors.append(f"PRECHECK_INVALID [task_duration]: Task {task.ID_Task} ha durata nullo o non valida.")
+
+            if task.IsFixed and task.StartDate_User_j:
+                if pt.fixed_cal_idx is None:
+                    logger.error(
+                        f"[PRE-BUILDER-INVALID] task_id={task.ID_Task} reason=FIXED_START_UNMAPPABLE "
+                        f"fixed_date={task.StartDate_User_j} preferred_date={task.StartDate_User_j} deadline={task.Due_Date} "
+                        f"fixed_start_idx={pt.fixed_cal_idx} preferred_cal_idx={pt.preferred_cal_idx} deadline_cal_idx={pt.due_cal_idx} "
+                        f"duration_days={duration} horizon_start_idx=0 horizon_end_idx={self.ctx.horizon_days - 1}"
+                    )
+                    errors.append(
+                        f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task}: "
+                        f"data d'inizio fissa {task.StartDate_User_j.split('T')[0]} non mappabile ad un giorno lavorativo valido dell'orizzonte."
+                    )
+        return errors
 
     def solve(self) -> Dict[str, Any]:
         # 1. Pre-processing
@@ -84,9 +129,11 @@ class PlanningSolver:
 
         # Verifica preventiva di capacità mensile pari a zero
         if not self.ctx.workable_days:
+            msg = "Capacità produttiva mensile pari a zero. Verifica di non aver impostato chiusure aziendali totali o che ci siano tecnici disponibili nelle date selezionate."
             return {
-                "status": "failed",
-                "message": "Capacità produttiva mensile pari a zero. Verifica di non aver impostato chiusure aziendali totali o che ci siano tecnici disponibili nelle date selezionate."
+                "status": "MODEL_INVALID",
+                "message": msg,
+                "infeasibility_hints": [msg]
             }
 
         # Symmetries
@@ -98,151 +145,107 @@ class PlanningSolver:
             logger.warning(f"[PROGRESS_CB] Eccezione ignorata: {_pcb_err}")
 
         # 2. Model Building
+        pre_builder_errors = self._validate_pre_builder()
+        if pre_builder_errors:
+            logger.warning(f"[PRECHECK_INVALID] Validazione pre-builder fallita: {pre_builder_errors}")
+            return {
+                "status": "MODEL_INVALID",
+                "message": "La validazione preventiva dei dati ha riscontrato parametri di data non mappabili.",
+                "infeasibility_hints": pre_builder_errors
+            }
+
+        logger.info("[BUILD-PHASE] ENTER model_builder")
+        print("[BUILD-PHASE] ENTER model_builder", flush=True)
         try:
             self.model_builder.build()
+            logger.info("[BUILD-PHASE] EXIT model_builder")
+            print("[BUILD-PHASE] EXIT model_builder", flush=True)
             try:
                 if self.progress_callback: self.progress_callback(60)
             except Exception as _pcb_err:
                 logger.warning(f"[PROGRESS_CB] Eccezione ignorata: {_pcb_err}")
-            
-            # 3. Objective Building
+        except Exception as e:
+            import os, traceback
+            trace_str = traceback.format_exc()
+            logger.error(
+                "[SOLVER_CRITICAL] Error during model_builder.build(): %s\n[BACKEND-PROCESS-INFO] __file__=%s cwd=%s pid=%s\n[MODEL-BUILD-TRACEBACK]\n%s",
+                e, __file__, os.getcwd(), os.getpid(), trace_str
+            )
+            print(f"[MODEL-BUILD-TRACEBACK] debug_phase=model_builder\n{trace_str}", flush=True)
+            return {
+                "status": "failed",
+                "message": f"Errore costruzione modello (model_builder): {str(e)}",
+                "debug_phase": "model_builder",
+                "debug_traceback": trace_str
+            }
+
+        # 3. Objective Building
+        logger.info("[BUILD-PHASE] ENTER objective_builder")
+        print("[BUILD-PHASE] ENTER objective_builder", flush=True)
+        try:
             logger.info("[OBJECTIVE] Costruzione funzione obiettivo (3 soft constraints)...")
             self.objective_builder.build()
+            logger.info("[BUILD-PHASE] EXIT objective_builder")
+            print("[BUILD-PHASE] EXIT objective_builder", flush=True)
             try:
                 if self.progress_callback: self.progress_callback(80)
             except Exception as _pcb_err:
                 logger.warning(f"[PROGRESS_CB] Eccezione ignorata: {_pcb_err}")
         except Exception as e:
-            logger.exception(f"[SOLVER_CRITICAL] Error during model construction: {e}")
-            return {"status": "failed", "message": f"Errore costruzione modello: {str(e)}"}
+            import os, traceback
+            trace_str = traceback.format_exc()
+            logger.error(
+                "[SOLVER_CRITICAL] Error during objective_builder.build(): %s\n[BACKEND-PROCESS-INFO] __file__=%s cwd=%s pid=%s\n[MODEL-BUILD-TRACEBACK]\n%s",
+                e, __file__, os.getcwd(), os.getpid(), trace_str
+            )
+            print(f"[MODEL-BUILD-TRACEBACK] debug_phase=objective_builder\n{trace_str}", flush=True)
+            return {
+                "status": "failed",
+                "message": f"Errore costruzione modello (objective_builder): {str(e)}",
+                "debug_phase": "objective_builder",
+                "debug_traceback": trace_str
+            }
 
         # 4. Solver Execution
+        # Log diagnostico di ambiente (Python, OR-Tools, Architettura)
+        import sys, platform, ortools
+        env_msg = f"[ENV] Python={sys.version.split()[0]} Arch={platform.architecture()[0]} OR-Tools={ortools.__version__}"
+        logger.info(env_msg)
+        print(env_msg, flush=True)
+
         solver = cp_model.CpSolver()
         timeout = float(self.ctx.request.settings.max_time_in_seconds or 60.0)
         solver.parameters.max_time_in_seconds = timeout
         solver.parameters.relative_gap_limit = self.ctx.request.settings.relative_gap_limit
         
-
-        # Abilita la ricerca parallela se supportata
-        import multiprocessing
-        try:
-            num_workers = max(2, multiprocessing.cpu_count() - 1)
-            solver.parameters.num_search_workers = num_workers
-        except Exception:
-            solver.parameters.num_search_workers = 2
-        
-        # Forza determinismo di ricerca su singolo thread e seed fisso se abilitato
+        # In modalità deterministica e sicura per callback SWIG (senza race-condition 0xC0000005)
+        solver.parameters.num_search_workers = 1
         if SolverDebugConfig.ENABLE_DETERMINISM:
-            solver.parameters.num_search_workers = 1
             solver.parameters.random_seed = 42
         
         # Abilita il log del progresso se attivo il debug
         solver.parameters.log_search_progress = settings.DEBUG_MODE
         
         # Stampa dei parametri di ricerca
-        print("\n" + "═"*60)
-        print(" ⚙️ PARAMETRI DI RICERCA CP-SAT")
-        print("═"*60)
+        print("\n" + "="*60)
+        print(" [SOLVER] PARAMETRI DI RICERCA CP-SAT")
+        print("="*60)
         print(f"  - Time Limit:               {timeout:.0f} secondi")
         print(f"  - Relative Gap Limit:       {solver.parameters.relative_gap_limit * 100.0:.4f}%")
-        print(f"  - Search Workers:           {solver.parameters.num_search_workers} thread attivi")
-        print("═"*60, flush=True)
+        print(f"  - Search Workers:           {solver.parameters.num_search_workers} thread attivo (single-threaded safe)")
+        print("="*60, flush=True)
 
-        # Warm start: euristicamente costruiamo uno schedule Greedy in Python per dare un ottimo punto di partenza a CP-SAT
-        self.ctx.model.Proto().solution_hint.vars.clear()
-        self.ctx.model.Proto().solution_hint.values.clear()
+        # Validazione formale del modello CP-SAT prima della chiamata al solver
+        val_err = self.ctx.model.Validate()
+        if val_err:
+            logger.error(f"[MODEL-VALIDATION] INVALID: {val_err}")
+            print(f"[MODEL-VALIDATION] INVALID: {val_err}", flush=True)
+            return {
+                "status": "MODEL_INVALID",
+                "message": f"Errore validazione modello: {val_err}",
+                "infeasibility_hints": [f"[MODEL-VALIDATION] INVALID: {val_err}"]
+            }
 
-        W = len(self.ctx.workable_days)
-        sorted_workable = sorted(self.ctx.workable_days_set)
-        n_max = self.ctx.request.settings.N_max
-        h_max = self.ctx.request.settings.H_max
-        h_max_scaled = int(h_max * self.ctx.scale)
-
-        # Inizializza capacità giornaliera workable
-        daily_cap = []
-        for d in sorted_workable:
-            curr_date = self.ctx.start_date + datetime.timedelta(days=d)
-            day_n_lim, _ = self.ctx.get_daily_limits(curr_date, h_max_scaled, n_max)
-            daily_cap.append(day_n_lim)
-
-        # Ordina per priorità decrescente e scadenza crescente
-        sorted_tasks = sorted(
-            enumerate(self.ctx.request.tasks),
-            key=lambda x: (-(x[1].Local_Priority_Boost or 0), x[1].Due_Date or "9999-12-31", x[0])
-        )
-
-        hint_count = 0
-        for t_idx, task in sorted_tasks:
-            profile = self.ctx.task_profiles_v2[task.ID_Task]
-            days_pieni = profile.days_pieni
-            has_residuo = profile.has_residuo
-
-            cap_A = task.get_cap_tecnici(h_max)
-            if cap_A <= 0: cap_A = 1
-            cap_B = profile.tecnici_residuo if has_residuo else 0
-
-            placed_start = None
-            total_req_days = days_pieni + (1 if has_residuo else 0)
-
-            min_s = 0
-            max_s = W - total_req_days
-
-            # Limiti dettati da date fisse
-            if task.IsFixed and task.fixed_cal_idx is not None:
-                max_dev = task.Max_Deviation_j or 0
-                min_c = max(0, task.fixed_cal_idx - max_dev)
-                max_c = min(self.ctx.horizon_days, task.fixed_cal_idx + max_dev)
-
-                possible_s = []
-                for w_idx, d in enumerate(sorted_workable):
-                    if min_c <= d <= max_c:
-                        possible_s.append(w_idx)
-                if possible_s:
-                    min_s = min(possible_s)
-                    max_s = min(max_s, max(possible_s))
-
-            if max_s >= min_s:
-                for s in range(min_s, max_s + 1):
-                    # Verifica se c'è capacità in questa finestra
-                    feasible = True
-                    for offset in range(days_pieni):
-                        if s + offset >= W or daily_cap[s + offset] < cap_A:
-                            feasible = False
-                            break
-                    if has_residuo and (s + days_pieni >= W or daily_cap[s + days_pieni] < cap_B):
-                        feasible = False
-
-                    if feasible:
-                        placed_start = s
-                        break
-
-                # Se non c'è spazio perfetto, forzalo comunque (overload temporaneo per dare comunque un hint)
-                if placed_start is None:
-                    placed_start = min_s
-
-            if placed_start is not None and placed_start <= W - total_req_days:
-                # Applica i suggerimenti (is_completed = 1, e le date start_A / start_B)
-                self.ctx.model.AddHint(self.ctx.is_completed[t_idx], 1)
-                
-                start_A_var = self.ctx.start_A_vars.get(t_idx)
-                if start_A_var is not None:
-                    self.ctx.model.AddHint(start_A_var, placed_start)
-                    
-                start_B_var = self.ctx.start_B_vars.get(t_idx)
-                if start_B_var is not None:
-                    self.ctx.model.AddHint(start_B_var, placed_start + days_pieni)
-
-                # Aggiorna capacità fittizia per i cantieri successivi
-                for offset in range(days_pieni):
-                    daily_cap[placed_start + offset] = max(0, daily_cap[placed_start + offset] - cap_A)
-                if has_residuo:
-                    daily_cap[placed_start + days_pieni] = max(0, daily_cap[placed_start + days_pieni] - cap_B)
-                
-                hint_count += 1
-
-        logger.debug(f"[SOLVER] Warm start greedy hint added for {hint_count} tasks")
-        
-        # Callback creata sempre per permettere l'early stopping ed il logging
         cb = SearchCallback(
             self.job_id,
             self.active_check_fn,
@@ -252,26 +255,71 @@ class PlanningSolver:
             split_count=self.ctx.split_count
         )
         
-        # Thread di monitoraggio sempre attivo per gestire inattività ed avanzamento progressivo
-        pt = ProgressThread(self.progress_callback, solver_cb=cb, duration=timeout)
-        pt.start()
+        pt_thread = ProgressThread(self.progress_callback, solver_cb=cb, duration=timeout)
+        pt_thread.start()
+
+        start_solve_time = time.time()
+        logger.info("[SOLVE] ENTER")
+        
+        model_proto = self.ctx.model.Proto()
+        num_vars = len(model_proto.variables)
+        num_constraints = len(model_proto.constraints)
+        stats_msg = (
+            f"[SOLVER-MODEL-STATS] num_variables={num_vars} num_constraints={num_constraints} "
+            f"workers={solver.parameters.num_search_workers} timeout={timeout}s"
+        )
+        logger.info(stats_msg)
+        print(stats_msg, flush=True)
+        print(f"[SOLVER-ENV-CHECK] Python: {sys.version}, OR-Tools: {ortools.__version__}", flush=True)
+        print("[CRASH-MARKER] 1. PRE-SOLVE: calling solver.Solve(...)", flush=True)
 
         try:
             status = solver.Solve(self.ctx.model, cb)
+            print(f"[CRASH-MARKER] 2. POST-SOLVE: returned from solver.Solve(...) status={status}", flush=True)
         finally:
-            pt.stop()
+            pt_thread.stop()
 
-        # Valuta e traccia le componenti dell'obiettivo se presente una soluzione valida
-        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            try:
-                from objective_tracker import log_objective_values
-                log_objective_values(solver, self.ctx)
-            except Exception as tracker_err:
-                logger.warning(f"[OBJECTIVE_TRACKER] Errore nel tracciamento dell'obiettivo: {tracker_err}")
+        try:
+            elapsed_solve = round(time.time() - start_solve_time, 2)
+            status_name = solver.StatusName(status) if hasattr(solver, "StatusName") else str(status)
+            model_val = self.ctx.model.Validate()
+            obj_val = solver.ObjectiveValue() if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else "N/A"
+            bound_val = solver.BestObjectiveBound() if status in (cp_model.OPTIMAL, cp_model.FEASIBLE) else "N/A"
+            sols_cnt = cb._solutions_found if cb else 0
 
-        # 5. Extract Results
-        extractor = ScheduleExtractor(self.ctx)
-        return extractor.process_esito(solver, status, cb)
+            diag_msg = (
+                f"[RAW-SOLVER-DIAGNOSTIC] raw_status={status} status_name={status_name} "
+                f"model_validate='{model_val}' objective={obj_val} best_bound={bound_val} "
+                f"solutions_found={sols_cnt} elapsed={elapsed_solve}s"
+            )
+            logger.info(diag_msg)
+            print(diag_msg, flush=True)
+
+            print("[CRASH-MARKER] 3. PRE-POSTPROCESS", flush=True)
+            logger.info("[POSTPROCESS] ENTER")
+            if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                try:
+                    from objective_tracker import log_objective_values
+                    log_objective_values(solver, self.ctx)
+                except Exception as tracker_err:
+                    logger.warning(f"[OBJECTIVE_TRACKER] Errore nel tracciamento dell'obiettivo: {tracker_err}")
+            print("[CRASH-MARKER] 4. POST-POSTPROCESS", flush=True)
+
+            print("[CRASH-MARKER] 5. PRE-EXTRACTOR", flush=True)
+            extractor = ScheduleExtractor(self.ctx)
+            result = extractor.process_esito(solver, status, cb)
+            print(f"[CRASH-MARKER] 6. POST-EXTRACTOR result_status={result.get('status')}", flush=True)
+
+            return result
+        except Exception as post_solve_err:
+            import traceback
+            trace_str = traceback.format_exc()
+            logger.error(f"[SOLVER-POST-SOLVE-INTERCEPTOR] Eccezione intercettata post-solve: {post_solve_err}\n{trace_str}")
+            return {
+                "status": "UNKNOWN" if status != cp_model.INFEASIBLE else "INFEASIBLE",
+                "message": f"Errore post-solve del motore di calcolo: {str(post_solve_err)}",
+                "infeasibility_hints": [f"Errore di estrazione esito: {str(post_solve_err)}"]
+            }
 
 def solve_planning(
     request: OptimizationRequest, 
@@ -283,7 +331,7 @@ def solve_planning(
     objective_builder_class=ObjectiveBuilder
 ) -> Dict[str, Any]:
     if not validate_tasks(request.tasks, request.settings, settings.SOLVER_SCALE):
-        return {"status": "failed", "message": "Task overflow rilevato."}
+        return {"status": "MODEL_INVALID", "message": "Task overflow rilevato.", "infeasibility_hints": ["Task overflow rilevato."]}
     solver = PlanningSolver(
         request, 
         progress_callback, 

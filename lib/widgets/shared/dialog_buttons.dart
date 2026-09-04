@@ -11,8 +11,8 @@ class DialogCircleSaveButton extends StatelessWidget {
   const DialogCircleSaveButton({
     super.key,
     required this.onTap,
-    this.right = 34.0,
-    this.top = -10.0,
+    this.right = 64.0,
+    this.top = 10.0,
   });
 
   @override
@@ -58,8 +58,8 @@ class DialogCircleCloseButton extends StatelessWidget {
   const DialogCircleCloseButton({
     super.key,
     required this.onTap,
-    this.right = -10.0,
-    this.top = -10.0,
+    this.right = 20.0,
+    this.top = 10.0,
   });
 
   @override
@@ -92,6 +92,75 @@ class DialogCircleCloseButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Componente condiviso per le azioni di conferma/annullamento (footer dei dialoghi di alert/decisione)
+class DialogConfirmFooter extends StatelessWidget {
+  final String cancelLabel;
+  final String confirmLabel;
+  final VoidCallback? onCancel;
+  final VoidCallback? onConfirm;
+  final bool isDanger;
+  final bool isLoading;
+  final IconData? confirmIcon;
+
+  const DialogConfirmFooter({
+    super.key,
+    this.cancelLabel = "Annulla",
+    this.confirmLabel = "Conferma",
+    this.onCancel,
+    this.onConfirm,
+    this.isDanger = false,
+    this.isLoading = false,
+    this.confirmIcon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final confirmBgColor = isDanger ? colorScheme.error : colorScheme.primary;
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        TextButton(
+          onPressed: isLoading ? null : onCancel,
+          child: Text(cancelLabel),
+        ),
+        const SizedBox(width: 12),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: confirmBgColor,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          onPressed: isLoading ? null : onConfirm,
+          child: isLoading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (confirmIcon != null) ...[
+                      Icon(confirmIcon, size: 16),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(confirmLabel),
+                  ],
+                ),
+        ),
+      ],
     );
   }
 }

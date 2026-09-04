@@ -60,7 +60,7 @@ class LeftSidebar extends StatelessWidget {
                     child: isCollapsed
                         ? const SizedBox.shrink()
                         : SingleChildScrollView(
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            padding: const EdgeInsets.fromLTRB(20, 0, 24, 0),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [

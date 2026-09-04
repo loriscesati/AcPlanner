@@ -6,6 +6,7 @@ import '../../state/app_config_state.dart';
 import '../../models/planner_models.dart';
 import '../../core/app_logger.dart';
 import '../shared/solver_tuning_widgets.dart';
+import '../shared/app_notification.dart';
 import '../shared/dialog_frame.dart';
 
 class SolverTuningDialog extends StatefulWidget {
@@ -127,10 +128,9 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
         );
         config.updateWeights(SolverWeightsConfig.fromJson(_localWeights));
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Configurazione solver salvata ed applicata.'),
-          ),
+        AppNotification.showSuccess(
+          context,
+          'Configurazione solver salvata ed applicata.',
         );
       },
       onClose: () => Navigator.pop(context),
@@ -155,6 +155,22 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
                         fontSize: 19,
                       ),
                     ),
+                    if (_countModified() > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '${_countModified()} modificati',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: colorScheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -189,6 +205,7 @@ class _SolverTuningDialogState extends State<SolverTuningDialog> {
           const SizedBox(height: 24),
           Expanded(
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -324,14 +341,12 @@ class _TuningParameterWrapper extends StatelessWidget {
   final SolverParameterMetadata meta;
   final dynamic currentValue;
   final ValueChanged<dynamic> onChanged;
-  final Map<String, String>? displayInfoOverride;
 
   const _TuningParameterWrapper({
     super.key,
     required this.meta,
     required this.currentValue,
     required this.onChanged,
-    this.displayInfoOverride,
   });
 
   @override
@@ -344,7 +359,6 @@ class _TuningParameterWrapper extends StatelessWidget {
       meta: meta,
       currentValue: currentValue,
       onChanged: onChanged,
-      displayInfoOverride: displayInfoOverride,
     );
   }
 }

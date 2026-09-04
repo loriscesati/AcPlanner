@@ -9,6 +9,8 @@ import 'scenario_comparison_dialog.dart';
 import '../../core/date_utils.dart';
 import '../../core/app_logger.dart';
 import '../shared/dialog_frame.dart';
+import '../shared/dialog_buttons.dart';
+import '../shared/app_notification.dart';
 
 class ScenarioManagementDialog extends StatelessWidget {
   const ScenarioManagementDialog({super.key});
@@ -344,21 +346,15 @@ class ScenarioManagementDialog extends StatelessWidget {
                           final success = await state.loadScenario(scenarioId: scenario.id, data: data, solver: solver, config: config);
                           if (!context.mounted) return;
                           if (success) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text("Scenario '${scenario.name}' caricato con successo!"),
-                                backgroundColor: Colors.green,
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppNotification.showSuccess(
+                              context,
+                              "Scenario '${scenario.name}' caricato con successo!",
                             );
                             Navigator.pop(context);
                           } else if (state.lastScenarioError != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(state.lastScenarioError!.message),
-                                backgroundColor: Theme.of(context).colorScheme.error,
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppNotification.showError(
+                              context,
+                              state.lastScenarioError!.message,
                             );
                           }
                         },
@@ -440,51 +436,36 @@ class ScenarioManagementDialog extends StatelessWidget {
               autofocus: true,
             ),
             const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text("Annulla"),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton(
-                  onPressed: state.isLoading
-                      ? null
-                      : () async {
-                          final name = textController.text.trim();
-                          if (name.isEmpty) return;
+            DialogConfirmFooter(
+              confirmLabel: "Salva Scenario",
+              isLoading: state.isLoading,
+              confirmIcon: Icons.save_rounded,
+              onCancel: () => Navigator.pop(context),
+              onConfirm: () async {
+                final name = textController.text.trim();
+                if (name.isEmpty) return;
 
-                          Navigator.pop(context);
-                          final success = await state.saveCurrentStateAsScenario(name: name, data: data, solver: solver, config: config);
-                          if (!context.mounted) return;
-                          
-                          if (success) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text("Scenario '$name' salvato con successo!"),
-                                backgroundColor: Colors.green,
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          } else if (state.lastScenarioError != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(state.lastScenarioError!.message),
-                                backgroundColor: Theme.of(context).colorScheme.error,
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          }
-                        },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: colorScheme.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: const Text("Salva"),
-                ),
-              ],
+                Navigator.pop(context);
+                final success = await state.saveCurrentStateAsScenario(
+                  name: name,
+                  data: data,
+                  solver: solver,
+                  config: config,
+                );
+                if (!context.mounted) return;
+
+                if (success) {
+                  AppNotification.showSuccess(
+                    context,
+                    "Scenario '$name' salvato con successo!",
+                  );
+                } else if (state.lastScenarioError != null) {
+                  AppNotification.showError(
+                    context,
+                    state.lastScenarioError!.message,
+                  );
+                }
+              },
             ),
           ],
         ),
@@ -502,57 +483,36 @@ class ScenarioManagementDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
-              children: [
-                Icon(Icons.warning_amber_rounded, color: Colors.red, size: 24),
-                SizedBox(width: 8),
-                Text("Elimina Scenario", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              ],
+            DialogHeader(
+              title: "Elimina Scenario",
+              icon: Icons.warning_amber_rounded,
+              headerColor: Theme.of(context).colorScheme.error,
             ),
             const SizedBox(height: 16),
             Text("Sei sicuro di voler eliminare definitivamente lo scenario '${scenario.name}'?\nQuesta operazione non può essere annullata.", style: const TextStyle(height: 1.4)),
             const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text("Annulla"),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton(
-                  onPressed: state.isLoading
-                      ? null
-                      : () async {
-                          Navigator.pop(context);
-                          final success = await state.deleteScenario(scenario.id);
-                          if (!context.mounted) return;
-                          if (success) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text("Scenario '${scenario.name}' eliminato."),
-                                backgroundColor: Colors.grey[800],
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          } else if (state.lastScenarioError != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(state.lastScenarioError!.message),
-                                backgroundColor: Theme.of(context).colorScheme.error,
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                          }
-                        },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red[800],
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: const Text("Elimina"),
-                ),
-              ],
+            DialogConfirmFooter(
+              confirmLabel: "Elimina Scenario",
+              isDanger: true,
+              isLoading: state.isLoading,
+              confirmIcon: Icons.delete_forever_rounded,
+              onCancel: () => Navigator.pop(context),
+              onConfirm: () async {
+                Navigator.pop(context);
+                final success = await state.deleteScenario(scenario.id);
+                if (!context.mounted) return;
+                if (success) {
+                  AppNotification.showInfo(
+                    context,
+                    "Scenario '${scenario.name}' eliminato.",
+                  );
+                } else if (state.lastScenarioError != null) {
+                  AppNotification.showError(
+                    context,
+                    state.lastScenarioError!.message,
+                  );
+                }
+              },
             ),
           ],
         ),
@@ -619,12 +579,9 @@ class ScenarioManagementDialog extends StatelessWidget {
                           final newName = textController.text.trim();
                           if (newName.isEmpty) return;
                           if (newName == scenario.name) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text("Il nome della copia deve essere diverso dall'originale."),
-                                backgroundColor: Colors.orange,
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppNotification.showWarning(
+                              context,
+                              "Il nome della copia deve essere diverso dall'originale.",
                             );
                             return;
                           }
@@ -653,20 +610,14 @@ class ScenarioManagementDialog extends StatelessWidget {
 
                             if (!context.mounted) return;
 
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text("Scenario duplicato come '$newName' e caricato!"),
-                                backgroundColor: Colors.green,
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppNotification.showSuccess(
+                              context,
+                              "Scenario duplicato come '$newName' e caricato!",
                             );
                           } else if (state.lastScenarioError != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(state.lastScenarioError!.message),
-                                backgroundColor: Theme.of(context).colorScheme.error,
-                                behavior: SnackBarBehavior.floating,
-                              ),
+                            AppNotification.showError(
+                              context,
+                              state.lastScenarioError!.message,
                             );
                           }
                         },

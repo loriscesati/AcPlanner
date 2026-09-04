@@ -9,7 +9,7 @@ class AppEventBus {
   factory AppEventBus() => _instance;
   AppEventBus._internal();
 
-  final _controller = StreamController<dynamic>.broadcast();
+  final _controller = StreamController<dynamic>.broadcast(sync: true);
 
   Stream<T> on<T>() => _controller.stream.where((event) => event is T).cast<T>();
 
@@ -43,4 +43,10 @@ class SolverResultsUpdatedEvent {
 class ScenarioUpdatedEvent {
   final ScenarioState scenario;
   ScenarioUpdatedEvent(this.scenario);
+}
+
+class InfeasibilityDetectedEvent {
+  final List<String> hints;
+  final List<String>? availableTaskIds;
+  InfeasibilityDetectedEvent({required this.hints, this.availableTaskIds});
 }

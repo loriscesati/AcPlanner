@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'gantt_layout_engine.dart';
-import 'gantt_chart.dart';
+import '../../models/planner_models.dart';
 import '../../core/date_utils.dart';
 import 'dart:ui' as ui;
 

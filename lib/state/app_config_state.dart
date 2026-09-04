@@ -10,6 +10,7 @@ import '../core/event_bus.dart';
 
 class AppConfigState extends ChangeNotifier {
   final SettingsService _settingsService;
+  final ApiService _apiService;
 
   double _hMax = 6.0;
   int _nMax = 4;
@@ -27,8 +28,11 @@ class AppConfigState extends ChangeNotifier {
   // Solver Weights & Thresholds (Single Source of Truth)
   late SolverWeightsConfig _weightsConfig;
 
-  AppConfigState({required SettingsService settingsService})
-    : _settingsService = settingsService {
+  AppConfigState({
+    required SettingsService settingsService,
+    required ApiService apiService,
+  }) : _settingsService = settingsService,
+       _apiService = apiService {
     _weightsConfig = SolverWeightsConfig.defaultConfig();
     _loadSettings();
     AppLogger.info('CONFIG', 'APP_CONFIG_SOLVER_V2_OK');
@@ -49,8 +53,7 @@ class AppConfigState extends ChangeNotifier {
     if (_isMetadataLoading) return;
     _isMetadataLoading = true;
 
-    final apiService = ApiService();
-    final result = await apiService.getSolverSettingsMetadata();
+    final result = await _apiService.getSolverSettingsMetadata();
     _isMetadataLoading = false;
 
     result.fold(
@@ -59,11 +62,11 @@ class AppConfigState extends ChangeNotifier {
         SolverMetadataRegistry.updateFromMetadataList(metadataList);
         _weightsConfig = SolverWeightsConfig.fromJson(_weightsConfig.toJson());
 
-        print("[SOLVER-METADATA-FETCH] loaded=true count=${metadataList.length} source=backend status=OK");
+        AppLogger.info('CONFIG', "[SOLVER-METADATA-FETCH] loaded=true count=${metadataList.length} source=backend status=OK");
         notifyListeners();
       },
       onError: (failure) {
-        print("[SOLVER-METADATA-FETCH] loaded=false error=\"${failure.message}\" status=WARNING");
+        AppLogger.warn('CONFIG', "[SOLVER-METADATA-FETCH] loaded=false error=\"${failure.message}\" status=WARNING");
         AppLogger.warn(
           'CONFIG',
           'Impossibile caricare i metadati dal backend: ${failure.message}',
@@ -73,8 +76,7 @@ class AppConfigState extends ChangeNotifier {
   }
 
   Future<void> fetchSolverSettingsRegistry() async {
-    final apiService = ApiService();
-    final result = await apiService.getSolverSettingsRegistry();
+    final result = await _apiService.getSolverSettingsRegistry();
     result.fold(
       onSuccess: (registry) {
         SolverMetadataRegistry.updateFromSolverRegistry(registry);
@@ -82,16 +84,12 @@ class AppConfigState extends ChangeNotifier {
         _weightsConfig = SolverWeightsConfig.fromJson(_weightsConfig.toJson());
 
         final keysCount = registry.keys.length;
-        print("[SOLVER-SCHEMA-FETCH] loaded=true keys=$keysCount");
-        print("[SOLVER-SCHEMA-FETCH] source=backend");
-        print("[SOLVER-SCHEMA-FETCH] final_status=OK");
+        AppLogger.info('CONFIG', "[SOLVER-SCHEMA-FETCH] loaded=true keys=$keysCount source=backend final_status=OK");
 
         notifyListeners();
       },
       onError: (failure) {
-        print("[SOLVER-SCHEMA-FETCH] loaded=false keys=0");
-        print("[SOLVER-SCHEMA-FETCH] source=backend");
-        print("[SOLVER-SCHEMA-FETCH] final_status=WARNING");
+        AppLogger.warn('CONFIG', "[SOLVER-SCHEMA-FETCH] loaded=false keys=0 source=backend final_status=WARNING");
 
         AppLogger.warn(
           'CONFIG',
@@ -105,9 +103,7 @@ class AppConfigState extends ChangeNotifier {
   int get nMax => _nMax;
   int get vansCount => _vansCount;
   double get hMax => _hMax;
-  int get maxTimeInSeconds => _weightsConfig.maxTimeInSeconds == 30
-      ? 90
-      : _weightsConfig.maxTimeInSeconds;
+  int get maxTimeInSeconds => _weightsConfig.maxTimeInSeconds;
   double get relativeGapLimit => _weightsConfig.relativeGapLimit;
   DateTime get referenceMonth => _referenceMonth;
   DateTime? get timeFence => _timeFence;
@@ -117,7 +113,7 @@ class AppConfigState extends ChangeNotifier {
   double get overtimeLimit => _overtimeLimit;
 
   // Weights & Thresholds Getters (Solo attivi coerenti col nuovo modello V2)
-  int get wMultiBlock => _weightsConfig.weightMultiBlockPenalty;
+  int get wMultiBlockPenalty => _weightsConfig.weightMultiBlockPenalty;
   int get wWeekHomogeneity => _weightsConfig.weightWeekHomogeneityPenalty;
   int get wPerfectFit => _weightsConfig.weightPerfectFitBonus;
 
@@ -147,10 +143,7 @@ class AppConfigState extends ChangeNotifier {
     _overtimeLimit = _settingsService.getOvertimeLimit() ?? _overtimeLimit;
 
     _loadWeights();
-    AppLogger.info(
-      'CONFIG',
-      "[CONFIG] weight_multi_block_penalty = $wMultiBlock",
-    );
+
     AppLogger.info(
       'CONFIG',
       "[CONFIG] weight_week_homogeneity_penalty = $wWeekHomogeneity",

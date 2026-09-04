@@ -51,6 +51,7 @@ class ScenarioComparisonDialog extends StatelessWidget {
             child: selectedScenarios.length < 2
                 ? _buildInsufficientSelection(colorScheme)
                 : SingleChildScrollView(
+                    padding: const EdgeInsets.only(right: 18),
                     child: Table(
                       columnWidths: {
                         0: const FlexColumnWidth(2.0), // Parametro

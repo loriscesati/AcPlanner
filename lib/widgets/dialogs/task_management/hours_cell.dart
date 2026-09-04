@@ -135,13 +135,16 @@ class _HoursCellState extends State<HoursCell> {
         ),
         const SizedBox(width: AppSpacing.xxs),
         Flexible(
-          child: Text(
-            "/ ${widget.totalHours.toStringAsFixed(1)} h",
-            style: TextStyle(
-              fontSize: 11,
-              color: widget.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+          child: Tooltip(
+            message: "Ripartizione: Parte A ${((widget.isPartA ? widget.task.hours : widget.counterpart.hours) / (widget.totalHours > 0 ? widget.totalHours : 1) * 100).toStringAsFixed(0)}% | Parte B ${((widget.isPartA ? widget.counterpart.hours : widget.task.hours) / (widget.totalHours > 0 ? widget.totalHours : 1) * 100).toStringAsFixed(0)}%",
+            child: Text(
+              "/ ${widget.totalHours.toStringAsFixed(1)} h",
+              style: TextStyle(
+                fontSize: 11,
+                color: widget.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+              ),
+              overflow: TextOverflow.ellipsis,
             ),
-            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],

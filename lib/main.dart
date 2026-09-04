@@ -14,6 +14,7 @@ import 'services/scenario_service.dart';
 import 'theme.dart';
 import 'core/keys.dart';
 import 'core/app_event_manager.dart';
+import 'widgets/shared/app_error_widget.dart';
 
 import 'dart:async';
 import 'dart:developer' as dev;
@@ -40,36 +41,7 @@ void main() {
 
       // Gestione Errori Globale per evitare crash improvvisi (UI)
       ErrorWidget.builder = (FlutterErrorDetails details) {
-        return Material(
-          child: Container(
-            color: const Color(0xFFEE0036),
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.error_outline, color: Colors.white, size: 48),
-                const SizedBox(height: 16),
-                const Text(
-                  "ERRORE DI RENDERING",
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  details.exception.toString(),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.7),
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
+        return AppErrorWidget(details: details);
       };
 
       // Inizializzazione Servizi.
@@ -83,11 +55,10 @@ void main() {
 
       // Inizializzazione degli State e dell'Event Manager (Mediator)
       final scenarioState = ScenarioState(service: scenarioService);
-      final configState = AppConfigState(settingsService: settingsService);
+      final configState = AppConfigState(settingsService: settingsService, apiService: apiService);
       final dataState = DataState();
       final solverState = SolverState(
         apiService: apiService,
-        backendManager: backendManager,
       );
       final layoutState = LayoutState();
 

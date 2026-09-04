@@ -79,7 +79,7 @@ class _ColumnMappingDialogState extends State<ColumnMappingDialog> {
           ),
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
-            value: _selectedIdHeader,
+            initialValue: _selectedIdHeader,
             isExpanded: true,
             hint: const Text("Seleziona colonna ID"),
             items: widget.headers.map((h) {
@@ -112,7 +112,7 @@ class _ColumnMappingDialogState extends State<ColumnMappingDialog> {
           ),
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
-            value: _selectedWjHeader,
+            initialValue: _selectedWjHeader,
             isExpanded: true,
             hint: const Text("Seleziona colonna Ore"),
             items: widget.headers.map((h) {

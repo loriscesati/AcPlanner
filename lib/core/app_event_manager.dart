@@ -31,13 +31,9 @@ class AppEventManager {
   });
 
   void initialize() {
-    // Inietta i riferimenti iniziali
-    solver.setDependencies(config, data);
-    layout.setDependencies(solver, data, config);
-
     // Esegui il ricalcolo e l'allineamento iniziale all'avvio
-    solver.forceRecalculate();
-    layout.handleSolverUpdated(solver);
+    solver.forceRecalculate(config, data);
+    layout.handleSolverUpdated(solver, data, config);
 
     // Ascolta gli eventi di sistema per gestire le reazioni esplicite con tracciamento completo
     _configSub = AppEventBus().on<AppConfigUpdatedEvent>().listen((event) {
@@ -45,8 +41,8 @@ class AppEventManager {
         'EVENT',
         'AppConfigUpdatedEvent ricevuto. Propago a SolverState (ricalcolo KPI) e LayoutState (ricalcolo layout)...',
       );
-      solver.handleConfigUpdated(event.config);
-      layout.handleConfigUpdated(event.config);
+      solver.recalculateKpis(event.config, data);
+      layout.handleConfigUpdated(event.config, solver, data);
     });
 
     _dataSub = AppEventBus().on<DataStateUpdatedEvent>().listen((event) {
@@ -54,8 +50,8 @@ class AppEventManager {
         'EVENT',
         'DataStateUpdatedEvent ricevuto. Propago a SolverState (ricalcolo KPI) e LayoutState (ricalcolo layout)...',
       );
-      solver.handleDataUpdated(event.data);
-      layout.handleDataUpdated(event.data);
+      solver.recalculateKpis(config, event.data);
+      layout.handleDataUpdated(event.data, solver, config);
     });
 
     _solverSub = AppEventBus().on<SolverResultsUpdatedEvent>().listen((event) {
@@ -63,7 +59,7 @@ class AppEventManager {
         'EVENT',
         'SolverResultsUpdatedEvent ricevuto. Propago a LayoutState (aggiornamento grafico del Gantt)...',
       );
-      layout.handleSolverUpdated(event.solver);
+      layout.handleSolverUpdated(event.solver, data, config);
     });
 
     _optStartSub = AppEventBus().on<OptimizationStartedEvent>().listen((event) {

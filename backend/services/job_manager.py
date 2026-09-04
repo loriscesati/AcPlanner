@@ -6,6 +6,11 @@ class JobStatus:
     PROCESSING = "processing"
     DONE = "done"
     FAILED = "failed"
+    OPTIMAL = "OPTIMAL"
+    FEASIBLE = "FEASIBLE"
+    INFEASIBLE = "INFEASIBLE"
+    MODEL_INVALID = "MODEL_INVALID"
+    UNKNOWN = "UNKNOWN"
 
 class JobManager:
     def __init__(self):
@@ -33,6 +38,7 @@ class JobManager:
             "job_id": job_id,
             "status": JobStatus.QUEUED,
             "progress": 0,
+            "gap": None,
             "result": None,
             "error": None,
             "metrics": None
@@ -40,6 +46,7 @@ class JobManager:
         return job_id
 
     def update_job(self, job_id: str, status: Optional[str] = None, progress: Optional[int] = None, 
+                   gap: Optional[float] = None,
                    result: Optional[Any] = None, error: Optional[str] = None, 
                    formatted_results: Optional[Any] = None,
                    infeasibility_hints: Optional[Any] = None,
@@ -51,6 +58,7 @@ class JobManager:
         if job_id in self.jobs:
             if status: self.jobs[job_id]["status"] = status
             if progress is not None: self.jobs[job_id]["progress"] = progress
+            if gap is not None: self.jobs[job_id]["gap"] = gap
             if result is not None: self.jobs[job_id]["result"] = result
             if error: self.jobs[job_id]["error"] = error
             if formatted_results is not None: self.jobs[job_id]["formatted_results"] = formatted_results
@@ -65,7 +73,10 @@ class JobManager:
         return self.jobs.get(job_id)
 
     def is_job_active(self, job_id: str) -> bool:
-        """Verifica se il job è ancora quello correntemente in esecuzione."""
+        """Verifica se il job è ancora quello correntemente in esecuzione e non è fermato."""
+        job = self.jobs.get(job_id)
+        if job and job.get("user_stopped") is True:
+            return False
         return self.active_job_id == job_id
 
 job_manager = JobManager()

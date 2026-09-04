@@ -47,7 +47,6 @@ class _VectorCellState extends State<VectorCell> {
   @override
   Widget build(BuildContext context) {
     final config = context.watch<AppConfigState>();
-    final isCustom = widget.task.customVector != null;
 
     final List<int> rawTheoreticalVector = widget.task.calculateRequiredWorkforceVector(
       hMax: config.hMax,
@@ -76,41 +75,51 @@ class _VectorCellState extends State<VectorCell> {
     final displayText = activeVector.join(', ');
     final effectiveColor = vectorColor.withValues(alpha: 0.75);
 
+    String tooltipMessage = "Composizione della squadra standard senza straordinari";
+    if (activeSum > rawSum) {
+      tooltipMessage = "Blu: Squadra allargata rispetto alla stima teorica";
+    } else if (activeSum < rawSum) {
+      tooltipMessage = "Arancione: Richiede l'uso di straordinari per completare le ore";
+    }
+
     return SizedBox(
       height: 34,
-      child: InkWell(
-        onTap: _openEditDialog,
-        borderRadius: AppBorderRadius.radiusM,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: vectorColor.withValues(alpha: 0.05),
-            borderRadius: AppBorderRadius.radiusM,
-            border: Border.all(
-              color: vectorColor.withValues(alpha: 0.25),
-              width: 1.0,
+      child: Tooltip(
+        message: tooltipMessage,
+        child: InkWell(
+          onTap: _openEditDialog,
+          borderRadius: AppBorderRadius.radiusM,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: vectorColor.withValues(alpha: 0.05),
+              borderRadius: AppBorderRadius.radiusM,
+              border: Border.all(
+                color: vectorColor.withValues(alpha: 0.25),
+                width: 1.0,
+              ),
             ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  displayText,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: effectiveColor,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    displayText,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: effectiveColor,
+                    ),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              Icon(
-                Icons.edit_rounded,
-                size: 14,
-                color: vectorColor.withValues(alpha: 0.45),
-              ),
-            ],
+                Icon(
+                  Icons.edit_rounded,
+                  size: 14,
+                  color: vectorColor.withValues(alpha: 0.45),
+                ),
+              ],
+            ),
           ),
         ),
       ),

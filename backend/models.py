@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, validator, root_validator
+from pydantic import BaseModel, Field, validator, root_validator, AliasChoices
 from typing import List, Optional, NamedTuple, Any, Dict
 import logging
 import math
@@ -8,22 +8,21 @@ logger = logging.getLogger('CONFIG')
 
 class SolverConstantsRegistry:
     """
-    Registry singleton per le costanti numeriche e i parametri di calcolo del motore.
+    Registry per le costanti numeriche e i parametri di calcolo del motore.
     Evita le 'magic numbers' hardcoded e consente l'override dinamico da configurazioni o contesto utente.
+    Funziona come namespace statico.
     """
-    _instance = None
-
     CONST_FLEET_RATIO_DEFAULT: int = 3       # Tecnici per furgone: (tecnici + 2) // 3
     COMPLETION_BONUS_MULTIPLIER: float = 3.0 # Moltiplicatore di taratura per bonus completamento
     HOURLY_BASE_MULTIPLIER: float = 2.0      # Moltiplicatore di taratura per saturazione oraria
     DELAY_PENALTY_DIVISOR: float = 5.0       # Divisore di scala per penalità di ritardo
     COMPACTION_PENALTY_DIVISOR: float = 3.0  # Divisore di scala per penalità di compattamento
+    CROSS_MONTH_SPLIT_PENALTY_MULTIPLIER: float = 1.5 # Moltiplicatore sul bonus completamento per penalità spezzamento cross-mese
+    CROSS_MONTH_GAP_PENALTY_WEIGHT: int = 5_000_000 # Penalità al giorno di buco per spezzamento cross-mese
+    QUADRATIC_GAP_PENALTY_WEIGHT: int = 1_500_000 # Peso base per penalità quadratica sui giorni lavorativi di buco (gap^2 * W)
+    GLOBAL_EXPONENTIAL_SPLIT_CAP: int = 10000 # Cap massimo per il moltiplicatore esponenziale globale di frammentazione
+    CONST_PENALTY_OVERBOOKING: int = -50_000_000 # Penalità immensa per scoraggiare l'overbooking di tecnici/furgoni, usata solo per evitare INFEASIBLE
     SCALE_FACTOR: float = 1000.0             # Fattore di scala per coefficienti CP-SAT
-
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super(SolverConstantsRegistry, cls).__new__(cls)
-        return cls._instance
 
 
 SOLVER_SETTINGS_REGISTRY = {
@@ -118,15 +117,16 @@ SOLVER_SETTINGS_REGISTRY = {
         "deprecated": False,
         "visible_in_ui": True,
     },
+
     "weight_multi_block_penalty": {
         "key": "weight_multi_block_penalty",
-        "label": "Continuità Lavoro",
-        "description": "Più alto è il valore, più il sistema eviterà di spezzare i cantieri in giorni diversi.",
+        "label": "Penalità Frammentazione",
+        "description": "Malus applicato quando un cantiere viene spezzato in blocchi non adiacenti per vincoli di capacità.",
         "group": "Logistica e Continuità",
-        "default": -500_000,
-        "min": -20_000_000,
-        "max": -50_000,
-        "step": 50_000,
+        "default": -250_000_000,
+        "min": -500_000_000,
+        "max": -50_000_000,
+        "step": 10_000_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
@@ -136,10 +136,10 @@ SOLVER_SETTINGS_REGISTRY = {
         "label": "Bilanciamento Settimanale",
         "description": "Evita sbalzi di carico: mantiene il lavoro costante tra una settimana e l'altra.",
         "group": "Logistica e Continuità",
-        "default": -1_000, 
-        "min": -10_000,
+        "default": -50_000, 
+        "min": -500_000,
         "max": 0,
-        "step": 500,
+        "step": 25_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
@@ -149,10 +149,10 @@ SOLVER_SETTINGS_REGISTRY = {
         "label": "Priorità Scadenze",
         "description": "Quanto il sistema deve sforzarsi di rispettare la data di fine prevista.",
         "group": "Obiettivi e Scadenze",
-        "default": -5_000, 
-        "min": -20_000,
-        "max": 0,
-        "step": 500,
+        "default": -10_000_000, 
+        "min": -50_000_000,
+        "max": -1_000_000,
+        "step": 1_000_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
@@ -162,10 +162,10 @@ SOLVER_SETTINGS_REGISTRY = {
         "label": "Evita Weekend",
         "description": "Premia i cantieri che iniziano e finiscono durante la settimana",
         "group": "Logistica e Continuità",
-        "default": 5_000,
+        "default": 1_000_000,
         "min": 0,
-        "max": 15_000,
-        "step": 500,
+        "max": 5_000_000,
+        "step": 100_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
@@ -175,10 +175,10 @@ SOLVER_SETTINGS_REGISTRY = {
         "label": "Completamento Cantiere",
         "description": "Importanza data al finire completamente un lavoro rispetto a lasciarlo parzialmente fatto",
         "group": "Obiettivi e Scadenze",
-        "default": 10_000_000,
-        "min": 5_000_000,
-        "max": 12_000_000,
-        "step": 500_000,
+        "default": 500_000_000,
+        "min": 100_000_000,
+        "max": 1_000_000_000,
+        "step": 25_000_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
@@ -188,40 +188,15 @@ SOLVER_SETTINGS_REGISTRY = {
         "label": "Saturazione Tecnici",
         "description": "Incoraggia il sistema a sfruttare al massimo tutte le ore disponibili dei tecnici.",
         "group": "Efficienza e Performance",
-        "default": 46_000, 
-        "min": 20_000,
-        "max": 70_000,
-        "step": 1_000,
+        "default": 50_000, 
+        "min": 10_000,
+        "max": 200_000,
+        "step": 5_000,
         "editable": True,
         "deprecated": False,
         "visible_in_ui": True,
     },
-    "compaction_penalty": {
-        "key": "compaction_penalty",
-        "label": "Velocità Esecuzione",
-        "description": "Spinge il sistema a chiudere i cantieri il prima possibile invece di diluirli nel mese.",
-        "group": "Efficienza e Performance",
-        "default": -10_000,
-        "min": -15_000,
-        "max": 0,
-        "step": 500,
-        "editable": True,
-        "deprecated": False,
-        "visible_in_ui": True,
-    },
-    "time_penalty_weight": {
-        "key": "time_penalty_weight",
-        "label": "Peso Penalità Temporale",
-        "description": "Peso della penalità applicata quando un cantiere non viene completato entro la sua data di fine prevista",
-        "group": "Obiettivi e Scadenze",
-        "default": 100,
-        "min": 1,
-        "max": 200,
-        "step": 10,
-        "editable": True,
-        "deprecated": False,
-        "visible_in_ui": True,
-    },
+
 }
 
 class SolverSettingsMetadata(BaseModel):
@@ -285,8 +260,10 @@ class GlobalSettings(BaseModel):
     )
     
     # Pesi Funzione Obiettivo — soft constraints attivi
+
     weight_multi_block_penalty: int = Field(
         default=SOLVER_SETTINGS_REGISTRY["weight_multi_block_penalty"]["default"],
+        validation_alias=AliasChoices('weight_multi_block_penalty', 'weight_multi_block_separation'),
         ge=SOLVER_SETTINGS_REGISTRY["weight_multi_block_penalty"]["min"],
         le=SOLVER_SETTINGS_REGISTRY["weight_multi_block_penalty"]["max"],
         multiple_of=SOLVER_SETTINGS_REGISTRY["weight_multi_block_penalty"]["step"],
@@ -329,26 +306,14 @@ class GlobalSettings(BaseModel):
         multiple_of=SOLVER_SETTINGS_REGISTRY["hourly_base"]["step"],
         description=SOLVER_SETTINGS_REGISTRY["hourly_base"]["description"]
     )
-    compaction_penalty: int = Field(
-        default=SOLVER_SETTINGS_REGISTRY["compaction_penalty"]["default"],
-        ge=SOLVER_SETTINGS_REGISTRY["compaction_penalty"]["min"],
-        le=SOLVER_SETTINGS_REGISTRY["compaction_penalty"]["max"],
-        multiple_of=SOLVER_SETTINGS_REGISTRY["compaction_penalty"]["step"],
-        description=SOLVER_SETTINGS_REGISTRY["compaction_penalty"]["description"]
-    )
+
 
     front_loading_bias: float = Field(
         default=1.5,
         ge=1.0, le=2.0,
         description="Moltiplicatore bonus per task nel mese corrente"
     )
-    time_penalty_weight: int = Field(
-        default=SOLVER_SETTINGS_REGISTRY["time_penalty_weight"]["default"],
-        ge=SOLVER_SETTINGS_REGISTRY["time_penalty_weight"]["min"],
-        le=SOLVER_SETTINGS_REGISTRY["time_penalty_weight"]["max"],
-        multiple_of=SOLVER_SETTINGS_REGISTRY["time_penalty_weight"]["step"],
-        description=SOLVER_SETTINGS_REGISTRY["time_penalty_weight"]["description"]
-    )
+
     penalty_factors: Optional[Dict[str, float]] = Field(
         default_factory=lambda: {
             "base_penalty_factor": 1.0,
@@ -363,40 +328,16 @@ class TaskWorkProfile(NamedTuple):
     has_residuo: bool
     tecnici_residuo: int
 
-
-def calculate_task_work_profile(w_j: float, h_max: float, n_max_local_j: Optional[int] = None) -> TaskWorkProfile:
-    cap_tecnici = n_max_local_j if n_max_local_j is not None else (1 if w_j < h_max else 2)
-    capacity_per_day = cap_tecnici * h_max
-    if capacity_per_day <= 0:
-        return TaskWorkProfile(days_pieni=0, has_residuo=False, tecnici_residuo=0)
-    days_pieni = int(w_j // capacity_per_day)
-    ore_residuo = w_j - (days_pieni * capacity_per_day)
-    has_residuo = ore_residuo > 1e-5
-    if has_residuo:
-        tecnici_residuo = int(math.ceil(ore_residuo / h_max))
-        if cap_tecnici >= 4:
-            tecnici_residuo = max(3, tecnici_residuo)
-        else:
-            tecnici_residuo = cap_tecnici
-    else:
-        tecnici_residuo = 0
-    return TaskWorkProfile(
-        days_pieni=days_pieni,
-        has_residuo=has_residuo,
-        tecnici_residuo=tecnici_residuo
-    )
-
-
 class TaskInput(BaseModel):
     ID_Task: str
     W_j: float
     Due_Date: Optional[str] = None
     
     # Variabili Locali e Alias con compatibilità Frontend
-    Local_Priority_Boost: Optional[float] = Field(default=None, alias="Priorita")
-    IsFixed: bool = False
+    Local_Priority_Boost: Optional[float] = Field(default=None, validation_alias=AliasChoices('Local_Priority_Boost', 'Priorita'))
+    IsFixed: bool = Field(default=False, validation_alias=AliasChoices('IsFixed', 'PreemptionLock', 'preemptionLock', 'preemption_lock', 'Preemption_Lock'))
     N_max_local_j: Optional[int] = None
-    StartDate_User_j: Optional[str] = Field(default=None, alias="StartDateUserj")
+    StartDate_User_j: Optional[str] = Field(default=None, validation_alias=AliasChoices('StartDate_User_j', 'StartDateUserj'))
     Deadline_j: Optional[str] = None
     ID_Commessa: Optional[str] = None
     ID_Lavorazione: Optional[str] = None
@@ -408,36 +349,11 @@ class TaskInput(BaseModel):
     Is_Trasferta: bool = Field(default=False, alias="IsTrasferta")
     Is_Standby: bool = Field(default=False, alias="IsStandby")
     venditore: Optional[str] = None
-    fixed_cal_idx: Optional[int] = None
-    fixed_work_idx: Optional[int] = None
-    due_cal_idx: Optional[int] = None
-    size_weight_j: Optional[float] = None
-    second_month_mean_size: Optional[float] = None
-    required_consecutive_workable_days: Optional[int] = None
-    allowed_away_start_days: Optional[list[int]] = None
-    allowed_away_windows: Optional[list[str]] = None
-    away_blocking_days_summary: Optional[list[str]] = None
 
     class Config:
         allow_population_by_field_name = True
 
-    @root_validator(pre=True)
-    def handle_legacy_task_fields(cls, values):
-        # Compatibilità per 'Priorita' sia se inviato come nome originale che come alias
-        if 'Priorita' in values and 'Local_Priority_Boost' not in values:
-            try:
-                values['Local_Priority_Boost'] = float(values['Priorita'])
-            except (ValueError, TypeError):
-                pass
-            
-        # Gestione compatibilità 'Preemption_Lock' -> 'IsFixed' se IsFixed non è specificato
-        legacy_keys = ['PreemptionLock', 'preemptionLock', 'preemption_lock', 'Preemption_Lock']
-        for key in legacy_keys:
-            if key in values:
-                val = values.pop(key)
-                if 'IsFixed' not in values and isinstance(val, bool):
-                    values['IsFixed'] = val
-        return values
+
 
     def get_cap_tecnici(self, h_max: float) -> int:
         return self.N_max_local_j if self.N_max_local_j is not None else (1 if self.W_j < h_max else 2)
@@ -534,6 +450,7 @@ class JobStatusResponse(BaseModel):
     job_id: str
     status: str
     progress: int = 0
+    gap: Optional[float] = None
     result: Optional[Any] = None
     error: Optional[str] = None
     metrics: Optional[Dict[str, Any]] = None

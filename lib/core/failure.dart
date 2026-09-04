@@ -23,6 +23,7 @@ class Result<T> {
 
   bool get isSuccess => failure == null;
   bool get isError => failure != null;
+  T? get value => data;
 
   /// Esegue una funzione in base al risultato.
   R fold<R>({

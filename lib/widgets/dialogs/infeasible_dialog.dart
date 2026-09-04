@@ -1,19 +1,139 @@
 import 'package:flutter/material.dart';
 import '../shared/dialog_frame.dart';
 
-/// Dialog mostrato quando il solver fallisce (stato INFEASIBLE o MODEL_INVALID).
-/// Mostra una lista di suggerimenti (hints) se disponibili, altrimenti un messaggio generico.
+/// Dialog mostrato quando il solver fallisce (stato INFEASIBLE, MODEL_INVALID o UNKNOWN).
+/// Mostra una lista di suggerimenti (hints) organizzati per categoria.
+/// Rende ciascun hint riferito ad un cantiere specifico interattivo e cliccabile
+/// per selezionare ed aprire i dettagli del cantiere in errore.
 class InfeasibleDialog extends StatelessWidget {
   final List<String> hints;
+  final List<String>? availableTaskIds;
+  final ValueChanged<String>? onSelectTask;
   final VoidCallback onRelaxConstraints;
   final VoidCallback onDismiss;
 
   const InfeasibleDialog({
     super.key,
     required this.hints,
+    this.availableTaskIds,
+    this.onSelectTask,
     required this.onRelaxConstraints,
     required this.onDismiss,
   });
+
+  String? _extractTaskId(String hint) {
+    // 1. Tenta matching tramite regex 'Task <ID_TASK>'
+    final regExp = RegExp(r'Task\s+([A-Za-z0-9_\-]+)', caseSensitive: false);
+    final match = regExp.firstMatch(hint);
+    if (match != null && match.groupCount >= 1) {
+      final extracted = match.group(1);
+      if (extracted != null && extracted.isNotEmpty) {
+        return extracted;
+      }
+    }
+
+    // 2. Fallback: cerca match esatto con gli ID dei cantieri nel workspace
+    if (availableTaskIds != null) {
+      for (final id in availableTaskIds!) {
+        if (hint.contains(id)) {
+          return id;
+        }
+      }
+    }
+    return null;
+  }
+
+  Widget _buildHintTile(
+    BuildContext context,
+    String hint,
+    Color categoryColor, {
+    bool isBullet = false,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final taskId = _extractTaskId(hint);
+
+    Widget content = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0, horizontal: 6.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (isBullet)
+            Text("• ",
+                style: TextStyle(
+                    color: categoryColor.withValues(alpha: 0.8),
+                    fontWeight: FontWeight.bold))
+          else
+            Icon(Icons.warning_amber_rounded, size: 16, color: categoryColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              hint,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (taskId != null) ...[
+            const SizedBox(width: 8),
+            Tooltip(
+              message: "Seleziona cantiere $taskId ed apri i dettagli",
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: colorScheme.primaryContainer.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: colorScheme.primary.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.near_me_rounded,
+                      size: 12,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      taskId,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.open_in_new_rounded,
+                      size: 12,
+                      color: colorScheme.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (taskId != null && onSelectTask != null) {
+      return Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          hoverColor: colorScheme.primaryContainer.withValues(alpha: 0.25),
+          onTap: () => onSelectTask!(taskId),
+          child: content,
+        ),
+      );
+    }
+
+    return content;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +184,7 @@ class InfeasibleDialog extends StatelessWidget {
     }
 
     return BaseDialogFrame(
-      width: 580,
+      width: 620,
       onClose: onDismiss,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -84,8 +204,9 @@ class InfeasibleDialog extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 320),
+            constraints: const BoxConstraints(maxHeight: 340),
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 18),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -100,34 +221,22 @@ class InfeasibleDialog extends StatelessWidget {
                     )
                   else if (useFlatList) ...[
                     Text(
-                      "Possibili cause rilevate:",
+                      "Possibili cause rilevate (fai clic sul cantiere per aprirne i dettagli):",
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.bold,
                         color: colorScheme.onSurface,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    ...hints.map((hint) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8.0),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(Icons.warning_amber_rounded, size: 14, color: colorScheme.error),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  hint,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                    ...hints.map((hint) => _buildHintTile(
+                          context,
+                          hint,
+                          colorScheme.error,
+                          isBullet: false,
                         )),
                   ] else ...[
                     Text(
-                      "Possibili cause rilevate per categoria:",
+                      "Possibili cause rilevate per categoria (fai clic sul cantiere per aprirne i dettagli):",
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.bold,
                         color: colorScheme.onSurface,
@@ -158,23 +267,12 @@ class InfeasibleDialog extends StatelessWidget {
                           ),
                         ),
                         ...categoryHints.map((hint) => Padding(
-                              padding: const EdgeInsets.only(left: 24.0, bottom: 8.0),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text("• ",
-                                      style: TextStyle(
-                                          color: color.withValues(alpha: 0.7),
-                                          fontWeight: FontWeight.bold)),
-                                  Expanded(
-                                    child: Text(
-                                      hint,
-                                      style: theme.textTheme.bodyMedium?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              padding: const EdgeInsets.only(left: 16.0),
+                              child: _buildHintTile(
+                                context,
+                                hint,
+                                color,
+                                isBullet: true,
                               ),
                             )),
                         const SizedBox(height: 8),
@@ -206,7 +304,7 @@ class InfeasibleDialog extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                   ),
                 ),
-                child: const Text("Rivedi vincoli"),
+                child: const Text("Apri Gestione Vincoli"),
               ),
             ],
           ),

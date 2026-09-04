@@ -43,6 +43,14 @@ app = FastAPI(
     version=settings.VERSION
 )
 
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "timestamp": datetime.datetime.now().isoformat()}
+
+@app.get("/readiness")
+def readiness_check():
+    return {"status": "ready", "version": settings.VERSION}
+
 @app.on_event("startup")
 def startup_event():
     if ENABLE_TELEMETRY:
@@ -238,7 +246,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 active_check_fn=job_manager.is_job_active
             )
             
-            if result["status"] in ["failed", "INFEASIBLE", "MODEL_INVALID"]:
+            if result["status"] in ["failed", "INFEASIBLE", "MODEL_INVALID", "TIMEOUT", "UNKNOWN"]:
                 job_manager.update_job(
                     jid, 
                     status=result["status"], 
@@ -753,6 +761,21 @@ def get_job_status(job_id: str):
         return response_obj.model_dump(exclude_none=True)
     return job
 
+@app.post("/optimize/stop/{job_id}")
+def stop_optimization(job_id: str):
+    """Richiede l'interruzione anticipata dell'ottimizzazione per un job attivo, preservando la soluzione corrente."""
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job non trovato")
+    
+    # Se il job è in coda o in esecuzione, impostiamo il flag per lo stop
+    if job.get("status") in [JobStatus.QUEUED, JobStatus.PROCESSING]:
+        job_manager.jobs[job_id]["user_stopped"] = True
+        logger.info(f"[API-STOP] Richiesto stop per job_id={job_id}. Il solutore salverà la soluzione corrente.")
+        return {"status": "stopping", "message": "Richiesta di arresto inviata."}
+    
+    return {"status": job.get("status"), "message": "Il job non è in esecuzione."}
+
 def find_free_port():
     import socket
     with socket.socket() as s:
@@ -763,15 +786,18 @@ def watch_stdin():
     """Monitora lo stdin per chiudere il processo se il padre (Flutter) muore."""
     import sys
     import os
+    import datetime
     import threading
     
+    pid = os.getpid()
+    print(f"[BACKEND-LIFECYCLE] Started backend PID={pid} at {datetime.datetime.now().isoformat()}", flush=True)
+
     def _watcher():
         try:
-            # Legge dallo stdin; blocca finché il pipe è aperto.
             sys.stdin.read()
-        except:
-            pass
-        # Se il pipe si chiude, usciamo forzatamente
+        except Exception as e:
+            print(f"[BACKEND-LIFECYCLE] Exception in watch_stdin PID={pid}: {e}", flush=True)
+        print(f"[BACKEND-LIFECYCLE] STDIN closed for PID={pid} at {datetime.datetime.now().isoformat()} -> invoking os._exit(0)", flush=True)
         os._exit(0)
 
     t = threading.Thread(target=_watcher, daemon=True)

@@ -21,8 +21,6 @@ class MockSettingsService extends Fake implements SettingsService {
   @override
   int? getVansCount() => null;
   @override
-  double? getBufferTime() => null;
-  @override
   double? getRelativeGapLimit() => null;
   @override
   int? getMaxTimeInSeconds() => null;
@@ -35,8 +33,6 @@ class MockSettingsService extends Fake implements SettingsService {
   Future<void> setHMax(double value) async {}
   @override
   Future<void> setNMax(int value) async {}
-  @override
-  Future<void> setBufferTime(double value) async {}
   @override
   Future<void> setRelativeGapLimit(double value) async {}
   @override
@@ -61,9 +57,11 @@ void main() {
   setUp(() {
     solverState = SolverState(
       apiService: MockApiService(),
-      backendManager: MockBackendManager(),
     );
-    configState = AppConfigState(settingsService: MockSettingsService());
+    configState = AppConfigState(
+      settingsService: MockSettingsService(),
+      apiService: MockApiService(),
+    );
     dataState = DataState();
   });
 
@@ -73,12 +71,12 @@ void main() {
       configState.setHMax(8);
       configState.setReferenceMonth(DateTime(2024, 5, 1)); // Maggio 2024
 
-      solverState.setDependencies(configState, dataState);
-
       // Simuliamo la risposta del backend contenente il calcolo corretto
       solverState.loadResults(
         schedule: [],
         formattedResults: [],
+        config: configState,
+        data: dataState,
         backendKpis: {
           "plannedHours": 1080.0,
           "theoreticalCapacity": 270.0,
@@ -105,12 +103,12 @@ void main() {
       configState.setHMax(8);
       configState.setReferenceMonth(DateTime(2024, 5, 1));
 
-      solverState.setDependencies(configState, dataState);
-
       // Simuliamo la risposta del backend per scenario 2
       solverState.loadResults(
         schedule: [],
         formattedResults: [],
+        config: configState,
+        data: dataState,
         backendKpis: {
           "plannedHours": 56.0,
           "theoreticalCapacity": 15.0,
@@ -140,11 +138,11 @@ void main() {
       final today = DateTime(now.year, now.month, now.day);
       configState.setReferenceMonth(today);
 
-      solverState.setDependencies(configState, dataState);
-
       solverState.loadResults(
         schedule: [],
         formattedResults: [],
+        config: configState,
+        data: dataState,
         backendKpis: {
           "plannedHours": 8.0,
           "theoreticalCapacity": 15.0,

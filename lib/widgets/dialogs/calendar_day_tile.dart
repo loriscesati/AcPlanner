@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../models/planner_models.dart';
 import '../shared/dialog_frame.dart';
+import '../shared/app_notification.dart';
 
 class CalendarDayTile extends StatefulWidget {
   final DateTime day;
@@ -69,11 +70,10 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
         onPointerDown: (event) {
           if (widget.activeTag == null) {
             if (event.buttons == 1) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text("Seleziona prima un tipo di risorsa"),
-                  duration: Duration(seconds: 1),
-                ),
+              AppNotification.showInfo(
+                context,
+                "Seleziona prima un tipo di risorsa",
+                duration: const Duration(seconds: 1),
               );
             }
             return;
@@ -85,13 +85,10 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
               final isEligible =
                   isWeekend || (widget.modifier?.chiusuraAziendale ?? false);
               if (!isEligible) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      "Lo straordinario è disponibile solo nei giorni di chiusura o nel weekend.",
-                    ),
-                    duration: Duration(seconds: 2),
-                  ),
+                AppNotification.showWarning(
+                  context,
+                  "Lo straordinario è disponibile solo nei giorni di chiusura o nel weekend.",
+                  duration: const Duration(seconds: 2),
                 );
                 return;
               }
@@ -104,11 +101,10 @@ class _CalendarDayTileState extends State<CalendarDayTile> {
             if (widget.activeTag == CalendarTag.straordinario) {
               if (widget.modifier?.straordinario != null) {
                 widget.onOvertimeChanged(widget.day, null);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text("Straordinario rimosso"),
-                    duration: Duration(seconds: 1),
-                  ),
+                AppNotification.showInfo(
+                  context,
+                  "Straordinario rimosso",
+                  duration: const Duration(seconds: 1),
                 );
               }
             } else {

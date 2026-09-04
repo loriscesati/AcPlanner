@@ -15,74 +15,14 @@ class ResourceManagementDialog extends StatefulWidget {
 }
 
 class _ResourceManagementDialogState extends State<ResourceManagementDialog> {
-  final Map<DateTime, DayCapacityModifiers> _draftModifiers = {};
   CalendarTag? _activeTag = CalendarTag.tecnicoIndisponibile;
-
-  // Cronologia per memorizzare i passaggi precedenti (Undo)
-  final List<Map<DateTime, DayCapacityModifiers>> _history = [];
 
   @override
   void initState() {
     super.initState();
-    final data = context.read<DataState>();
-    data.modifiers.forEach((key, val) {
-      _draftModifiers[key] = val.clone();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<DataState>().startDraftModifiers();
     });
-  }
-
-  void _saveToHistory() {
-    final Map<DateTime, DayCapacityModifiers> snapshot = {};
-    _draftModifiers.forEach((key, val) {
-      snapshot[key] = val.clone();
-    });
-    _history.add(snapshot);
-  }
-
-  void _updateModifierLocal(DateTime date, CalendarTag tag, bool isIncrement) {
-    final normalizedDate = DateTime(date.year, date.month, date.day);
-    final mod = _draftModifiers.putIfAbsent(normalizedDate, () => DayCapacityModifiers());
-
-    if (tag == CalendarTag.chiusuraAziendale) {
-      mod.chiusuraAziendale = isIncrement;
-      if (!isIncrement && date.weekday < 6) {
-        mod.straordinario = null;
-      }
-    } else {
-      if (isIncrement) {
-        switch (tag) {
-          case CalendarTag.tecnicoIndisponibile: mod.tecnicoIndisponibile++; break;
-          case CalendarTag.meccanico: mod.meccanico++; break;
-          case CalendarTag.demo: mod.demo++; break;
-          default: break;
-        }
-      } else {
-        switch (tag) {
-          case CalendarTag.tecnicoIndisponibile: if (mod.tecnicoIndisponibile > 0) mod.tecnicoIndisponibile--; break;
-          case CalendarTag.meccanico: if (mod.meccanico > 0) mod.meccanico--; break;
-          case CalendarTag.demo: if (mod.demo > 0) mod.demo--; break;
-          default: break;
-        }
-      }
-    }
-
-    if (mod.isEmpty) {
-      _draftModifiers.remove(normalizedDate);
-    }
-  }
-
-  void _updateOvertimeLocal(DateTime date, OvertimeConfig? config) {
-    final normalizedDate = DateTime(date.year, date.month, date.day);
-    if (config == null) {
-      if (_draftModifiers.containsKey(normalizedDate)) {
-        _draftModifiers[normalizedDate]!.straordinario = null;
-        if (_draftModifiers[normalizedDate]!.isEmpty) {
-          _draftModifiers.remove(normalizedDate);
-        }
-      }
-    } else {
-      final mod = _draftModifiers.putIfAbsent(normalizedDate, () => DayCapacityModifiers());
-      mod.straordinario = config;
-    }
   }
 
   @override
@@ -95,10 +35,13 @@ class _ResourceManagementDialogState extends State<ResourceManagementDialog> {
       width: 800,
       height: 720,
       onSave: () {
-        data.replaceModifiers(_draftModifiers);
+        data.commitDraftModifiers();
         Navigator.pop(context);
       },
-      onClose: () => Navigator.pop(context),
+      onClose: () {
+        data.rollbackDraftModifiers();
+        Navigator.pop(context);
+      },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -116,17 +59,11 @@ class _ResourceManagementDialogState extends State<ResourceManagementDialog> {
               return _ResourceCalendar(
                 month: config.referenceMonth, 
                 config: config, 
-                draftModifiers: _draftModifiers,
+                draftModifiers: data.modifiers,
                 cellHeight: cellHeight, 
                 activeTag: _activeTag,
-                onModifierChanged: (day, tag, isInc) => setState(() {
-                  _saveToHistory();
-                  _updateModifierLocal(day, tag, isInc);
-                }),
-                onOvertimeChanged: (day, overtimeConf) => setState(() {
-                  _saveToHistory();
-                  _updateOvertimeLocal(day, overtimeConf);
-                }),
+                onModifierChanged: (day, tag, isInc) => data.updateModifier(day, tag, isInc),
+                onOvertimeChanged: (day, overtimeConf) => data.updateOvertime(day, overtimeConf),
               );
             }),
           ),
@@ -137,12 +74,7 @@ class _ResourceManagementDialogState extends State<ResourceManagementDialog> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               OutlinedButton.icon(
-                onPressed: _history.isNotEmpty
-                    ? () => setState(() {
-                          _draftModifiers.clear();
-                          _draftModifiers.addAll(_history.removeLast());
-                        })
-                    : null,
+                onPressed: data.canUndoDraft ? () => data.undoLastDraftModifier() : null,
                 icon: const Icon(Icons.undo_rounded, size: 18),
                 label: const Text("Annulla ultima modifica"),
                 style: OutlinedButton.styleFrom(
@@ -151,12 +83,7 @@ class _ResourceManagementDialogState extends State<ResourceManagementDialog> {
                 ),
               ),
               TextButton.icon(
-                onPressed: _draftModifiers.isNotEmpty
-                    ? () => setState(() {
-                          _saveToHistory();
-                          _draftModifiers.clear();
-                        })
-                    : null,
+                onPressed: data.hasDraftChanges ? () => data.clearDraftModifiers() : null,
                 icon: const Icon(Icons.delete_sweep_outlined, size: 18),
                 label: const Text("Pulisci tutto"),
                 style: TextButton.styleFrom(
@@ -351,7 +278,7 @@ class _TagSelectionBar extends StatelessWidget {
   const _TagSelectionBar({
     required this.selectedTag, 
     required this.onTagSelected, 
-    required this.colorScheme
+    required this.colorScheme,
   });
 
   @override
@@ -364,45 +291,23 @@ class _TagSelectionBar extends StatelessWidget {
       (CalendarTag.straordinario, "Straordinario", Colors.amber),
     ];
 
-    final row1 = tags.take(3).map((t) => _TagChip(
-      tag: t.$1,
-      label: t.$2,
-      color: t.$3,
-      colorScheme: colorScheme,
-      isSelected: selectedTag == t.$1,
-      onSelected: (v) => onTagSelected(v ? t.$1 : null),
-    )).toList();
-
-    final row2 = tags.skip(3).map((t) => _TagChip(
-      tag: t.$1,
-      label: t.$2,
-      color: t.$3,
-      colorScheme: colorScheme,
-      isSelected: selectedTag == t.$1,
-      onSelected: (v) => onTagSelected(v ? t.$1 : null),
-    )).toList();
-
     return Padding(
       padding: const EdgeInsets.only(top: 10),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: row1.map((chip) => Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: chip,
-            )).toList(),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: row2.map((chip) => Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: chip,
-            )).toList(),
-          ),
-        ],
+      child: Center(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: tags.map((t) => _TagChip(
+            tag: t.$1,
+            label: t.$2,
+            color: t.$3,
+            colorScheme: colorScheme,
+            isSelected: selectedTag == t.$1,
+            onSelected: (v) => onTagSelected(v ? t.$1 : null),
+          )).toList(),
+        ),
       ),
     );
   }

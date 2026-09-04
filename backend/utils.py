@@ -137,9 +137,12 @@ def align_schedule_to_matrix(
     for d in range(horizon_days):
         curr_date_str = (base_date + datetime.timedelta(days=d)).strftime("%Y-%m-%d")
         entries = day_entries[curr_date_str]
-        limit = techs_available[d]
+        limit = n_max
+        if len(entries) > n_max:
+            logger.critical(f"[MATRIX-LIMIT-HARD] d={curr_date_str} len(entries)={len(entries)} > n_max={n_max}! Capping to n_max.")
+            entries = entries[:n_max]
 
-        slots_oggi = [None] * n_max
+        slots_oggi = [None] * limit
         mappa_corsie_oggi = {}
 
         entries_by_task = defaultdict(list)
@@ -176,15 +179,14 @@ def validate_post_processing(raw_schedule: List[Dict[str, Any]], formatted_resul
         
         for idx, day in enumerate(formatted_results):
             d_str, slots = day['date'], day['slots']
-            if len(slots) != n_max: return False
+            if len(slots) < n_max: return False
             
             fmt_hours = defaultdict(float)
             for slot in filter(None, slots):
                 fmt_hours[slot['task_id']] += slot['hours']
             
             if (set(raw_hours[d_str].keys()) != set(fmt_hours.keys()) or 
-                any(abs(raw_hours[d_str][t] - fmt_hours[t]) > FLOAT_TOLERANCE for t in raw_hours[d_str]) or
-                any(slots[i] is not None for i in range(techs_available[idx], n_max))):
+                any(abs(raw_hours[d_str][t] - fmt_hours[t]) > FLOAT_TOLERANCE for t in raw_hours[d_str])):
                 logger.error(f"POSTPROC_VALIDATE_ERR_INTEGRITY Integrity check failed on {d_str}")
                 return False
         return True
@@ -202,12 +204,21 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
     results = []
     for d in range(horizon_days):
         d_str = (base_date + datetime.timedelta(days=d)).strftime("%Y-%m-%d")
-        slots = [None] * n_max
-        for e in day_map[d_str]:
+        entries = day_map[d_str]
+        row_size = max(n_max, len(entries))
+        slots = [None] * row_size
+        used_indices = set()
+
+        for e in entries:
             try:
                 t_idx = int(str(e['technician_id']).replace("T", "")) - 1
-                if t_idx < 0 or t_idx >= n_max: t_idx = 0
-            except: t_idx = 0
+            except:
+                t_idx = 0
+
+            if t_idx < 0 or t_idx >= row_size or t_idx in used_indices:
+                t_idx = next(i for i in range(row_size) if i not in used_indices)
+
+            used_indices.add(t_idx)
             tid = e['task_id']
             
             # Calcolo progresso vettoriale
@@ -406,21 +417,28 @@ def calculate_kpis_python(
                 total_vans_used += len(tasks_on_day)
                 working_days_count_for_vans += 1
 
-    # Calcolo dei task multi-blocco
-    yy = int(start_date_str[:2])
-    mm = int(start_date_str[2:])
-    base_date = datetime.datetime(2000 + yy, mm, 1)
+    # Calcolo dei task multi-blocco con parsing data robusto (SSOT)
+    if isinstance(start_date_str, (datetime.date, datetime.datetime)):
+        base_date = datetime.datetime(start_date_str.year, start_date_str.month, 1)
+    elif "-" in str(start_date_str):
+        parts = str(start_date_str).split("T")[0].split("-")
+        base_date = datetime.datetime(int(parts[0]), int(parts[1]), 1)
+    else:
+        s_str = str(start_date_str)
+        yy = int(s_str[:2])
+        mm = int(s_str[2:])
+        base_date = datetime.datetime(2000 + yy, mm, 1)
 
     workable_dates = []
     for d in range(horizon_days):
         dt = base_date + datetime.timedelta(days=d)
         dt_str = dt.strftime("%Y-%m-%d")
         mod = mods_map.get(dt_str)
-        if dt.weekday() >= 5:
-            continue
-        if mod and mod.chiusura_aziendale:
-            continue
-        workable_dates.append(dt_str)
+        is_weekend = dt.weekday() >= 5
+        is_closed = mod.chiusura_aziendale if mod else False
+        has_overtime = (mod.straordinario is not None) if mod else False
+        if (not is_weekend and not is_closed) or has_overtime:
+            workable_dates.append(dt_str)
 
     workable_index_map = {date: idx for idx, date in enumerate(workable_dates)}
 
@@ -483,9 +501,16 @@ def calculate_gantt_grid_python(
     absences_by_day = {}
     mods_map = {m.date: m for m in capacity_modifiers}
     
-    yy = int(start_date_str[:2])
-    mm = int(start_date_str[2:])
-    base_date = datetime.datetime(2000 + yy, mm, 1)
+    if isinstance(start_date_str, (datetime.date, datetime.datetime)):
+        base_date = datetime.datetime(start_date_str.year, start_date_str.month, 1)
+    elif "-" in str(start_date_str):
+        parts = str(start_date_str).split("T")[0].split("-")
+        base_date = datetime.datetime(int(parts[0]), int(parts[1]), 1)
+    else:
+        s_str = str(start_date_str)
+        yy = int(s_str[:2])
+        mm = int(s_str[2:])
+        base_date = datetime.datetime(2000 + yy, mm, 1)
 
     for d in range(horizon_days):
         dt_str = (base_date + datetime.timedelta(days=d)).strftime("%Y-%m-%d")

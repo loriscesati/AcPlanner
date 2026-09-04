@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'core/app_scrollbar_theme.dart';
 
 class AppTheme {
   static const ColorScheme colorScheme = ColorScheme(
@@ -111,6 +112,7 @@ class AppTheme {
         ),
       ),
       scaffoldBackgroundColor: colorScheme.surface,
+      scrollbarTheme: AppScrollbarTheme.build(colorScheme),
       extensions: const <ThemeExtension<dynamic>>[
         GanttThemeColors(
           weekendBg: Color(0xFFE2E8F0),

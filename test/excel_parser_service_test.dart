@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ac_planner/models/planner_models.dart';
-import 'package:ac_planner/state/layout_state.dart' show ProjectDetail;
 import 'package:ac_planner/services/excel_parser_service.dart';
 import 'package:ac_planner/core/app_logger.dart';
 
@@ -303,12 +302,16 @@ void main() {
       final resultPaths = ExcelParserService.exportToCSV(payload, baseFilePath);
       AppLogger.info('TEST_CSV_EXPORT', 'Nomi file creati: $resultPaths');
 
-      // 1. Verifica creazione file
-      expect(resultPaths.length, equals(4), reason: 'Dovrebbero essere stati generati esattamente 4 file CSV');
+      // 1. Verifica creazione file (Tasks, Schedule, KPI, CapacityModifiers, Gantt)
+      expect(resultPaths.length, equals(5), reason: 'Dovrebbero essere stati generati esattamente 5 file CSV');
       for (var path in resultPaths) {
         final file = File(path);
         expect(file.existsSync(), isTrue, reason: 'Il file CSV $path dovrebbe esistere sul disco');
       }
+
+      // Verifica presenza del file capacity (CapacityModifiers)
+      final capacityFilePath = resultPaths.firstWhere((p) => p.toLowerCase().contains('capacity'));
+      expect(File(capacityFilePath).existsSync(), isTrue, reason: 'Il file CSV CapacityModifiers dovrebbe esistere');
 
       // 2. Verifica presenza header & encoding/testo leggibile
       final tasksFilePath = resultPaths.firstWhere((p) => p.toLowerCase().contains('tasks'));
@@ -357,9 +360,9 @@ void main() {
       final bytes = file.readAsBytesSync();
       final excel = Excel.decodeBytes(bytes);
 
-      expect(excel.tables.length, equals(4), reason: 'Il workbook deve contenere esattamente i 4 fogli di lavoro attesi');
+      expect(excel.tables.length, equals(5), reason: 'Il workbook deve contenere esattamente i 5 fogli di lavoro attesi');
 
-      final expectedSheets = ['Tasks', 'Schedule', 'KPI', 'CapacityModifiers'];
+      final expectedSheets = ['Tasks', 'Schedule', 'KPI', 'CapacityModifiers', 'Gantt'];
       for (var name in expectedSheets) {
         expect(excel.tables.containsKey(name), isTrue, reason: 'Il foglio di lavoro $name deve essere presente nel workbook');
       }

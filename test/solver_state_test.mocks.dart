@@ -144,6 +144,26 @@ class MockApiService extends _i1.Mock implements _i3.ApiService {
           as bool);
 
   @override
+  _i5.Future<_i2.Result<Map<String, dynamic>>> getSettingsSchema() =>
+      (super.noSuchMethod(
+            Invocation.method(#getSettingsSchema, []),
+            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
+              _FakeResult_1<Map<String, dynamic>>(
+                this,
+                Invocation.method(#getSettingsSchema, []),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
+
+  @override
+  void validateIncomingPayload(Map<String, dynamic>? data) =>
+      super.noSuchMethod(
+        Invocation.method(#validateIncomingPayload, [data]),
+        returnValueForMissingStub: null,
+      );
+
+  @override
   _i5.Future<_i2.Result<Map<String, dynamic>>> recomputePlanning({
     required List<Map<String, dynamic>>? tasks,
     required Map<String, dynamic>? globalSettings,
@@ -233,14 +253,7 @@ class MockSettingsService extends _i1.Mock implements _i7.SettingsService {
           )
           as _i5.Future<void>);
 
-  @override
-  _i5.Future<void> setBufferTime(double? value) =>
-      (super.noSuchMethod(
-            Invocation.method(#setBufferTime, [value]),
-            returnValue: _i5.Future<void>.value(),
-            returnValueForMissingStub: _i5.Future<void>.value(),
-          )
-          as _i5.Future<void>);
+
 
   @override
   _i5.Future<void> setRelativeGapLimit(double? value) =>

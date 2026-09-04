@@ -284,7 +284,7 @@ class _VectorEditDialogState extends State<VectorEditDialog> {
       return "${h + 1}:00";
     }
     final String minutesStr = m.toString().padLeft(2, '0');
-    return "${h}:${minutesStr}";
+    return "$h:$minutesStr";
   }
 
   Widget _buildInfoCard({
@@ -417,6 +417,7 @@ class _VectorEditDialogState extends State<VectorEditDialog> {
           // Sezione centrale flessibile e scrollabile
           Expanded(
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(right: 18),
               physics: const BouncingScrollPhysics(),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

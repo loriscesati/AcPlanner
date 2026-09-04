@@ -1,1 +1,0 @@
-# File rimosso. Tutta la logica e le costanti sono state migrate in utils.py.
