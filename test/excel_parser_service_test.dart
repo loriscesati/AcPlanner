@@ -273,7 +273,7 @@ void main() {
       });
     });
 
-    test('Verifica export CSV: creazione file, presenza header, encoding leggibile ed escaping corretto', () {
+    test('Verifica export CSV: creazione file, presenza header, encoding leggibile ed escaping corretto', () async {
       final tempDir = Directory.systemTemp.createTempSync('acplanner_csv_test_');
       AppLogger.info('TEST_CSV_EXPORT', 'Path temporaneo usato nei test CSV: ${tempDir.path}');
       
@@ -299,7 +299,7 @@ void main() {
         modifiers: {},
       );
 
-      final resultPaths = ExcelParserService.exportToCSV(payload, baseFilePath);
+      final resultPaths = await ExcelParserService.exportToCSV(payload, baseFilePath);
       AppLogger.info('TEST_CSV_EXPORT', 'Nomi file creati: $resultPaths');
 
       // 1. Verifica creazione file (Tasks, Schedule, KPI, CapacityModifiers, Gantt)
@@ -307,6 +307,7 @@ void main() {
       for (var path in resultPaths) {
         final file = File(path);
         expect(file.existsSync(), isTrue, reason: 'Il file CSV $path dovrebbe esistere sul disco');
+        expect(file.lengthSync(), greaterThan(0), reason: 'Il file CSV $path deve avere dimensione > 0 immediatamente (flushed)');
       }
 
       // Verifica presenza del file capacity (CapacityModifiers)
@@ -330,7 +331,7 @@ void main() {
       tempDir.deleteSync(recursive: true);
     });
 
-    test('Verifica export XLSX: creazione workbook, numero sheet e corrispondenza nomi sheet previsti', () {
+    test('Verifica export XLSX: creazione workbook, numero sheet e corrispondenza nomi sheet previsti', () async {
       final tempDir = Directory.systemTemp.createTempSync('acplanner_xlsx_test_');
       AppLogger.info('TEST_XLSX_EXPORT', 'Path temporaneo usato nei test XLSX: ${tempDir.path}');
       
@@ -349,7 +350,7 @@ void main() {
         modifiers: {},
       );
 
-      final resultPath = ExcelParserService.exportToXLSX(payload, filePath);
+      final resultPath = await ExcelParserService.exportToXLSX(payload, filePath);
       AppLogger.info('TEST_XLSX_EXPORT', 'File Excel creato: $resultPath');
 
       // 1. Verifica creazione workbook
@@ -371,7 +372,7 @@ void main() {
       tempDir.deleteSync(recursive: true);
     });
 
-    test('Verifica gestione errore per percorso non valido (lancio di ExportException)', () {
+    test('Verifica gestione errore per percorso non valido (lancio di ExportException)', () async {
       final payload = ExcelParserService.buildExportablePayload(
         tasks: [],
         schedule: [],
@@ -389,10 +390,158 @@ void main() {
       final invalidPath = 'C:\\invalid_dir_???\\invalid_file_***.xlsx';
 
       expect(
-        () => ExcelParserService.exportToXLSX(payload, invalidPath),
+        () async => await ExcelParserService.exportToXLSX(payload, invalidPath),
         throwsA(isA<ExportException>()),
       );
     });
+
+    test('Verifica retry su nome alternativo per file XLSX bloccato', () async {
+      final tempDir = Directory.systemTemp.createTempSync('acplanner_xlsx_lock_test_');
+      final filePath = '${tempDir.path}/test_export.xlsx';
+      final payload = ExcelParserService.buildExportablePayload(
+        tasks: [],
+        schedule: [],
+        saturationPercentage: 0.0,
+        completionPercentage: 0.0,
+        completedProjectsCount: 0,
+        totalProjectsCount: 0,
+        totalNeededDays: 0,
+        totalPlannedDays: 0,
+        projects: [],
+        modifiers: {},
+      );
+
+      // 1. Primo export normale
+      final firstPath = await ExcelParserService.exportToXLSX(payload, filePath);
+      expect(File(firstPath).existsSync(), isTrue);
+
+      // 2. Blocca il file aprendolo con lock esclusivo simulando Excel su Windows
+      final lockedFile = File(firstPath);
+      final raf = lockedFile.openSync(mode: FileMode.write);
+      raf.lockSync(FileLock.exclusive);
+
+      try {
+        // 3. Secondo export: deve rilevare il blocco e salvare su _(1).xlsx
+        final secondPath = await ExcelParserService.exportToXLSX(payload, filePath);
+        expect(secondPath, contains('_(1).xlsx'));
+        expect(File(secondPath).existsSync(), isTrue);
+        expect(File(secondPath).lengthSync(), greaterThan(0));
+      } finally {
+        raf.closeSync();
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Verifica retry sincronizzato e atomico su tutti i CSV se un file è bloccato', () async {
+      final tempDir = Directory.systemTemp.createTempSync('acplanner_csv_lock_test_');
+      final baseFilePath = '${tempDir.path}/test_export';
+      final payload = ExcelParserService.buildExportablePayload(
+        tasks: [],
+        schedule: [],
+        saturationPercentage: 0.0,
+        completionPercentage: 0.0,
+        completedProjectsCount: 0,
+        totalProjectsCount: 0,
+        totalNeededDays: 0,
+        totalPlannedDays: 0,
+        projects: [],
+        modifiers: {},
+      );
+
+      // 1. Primo export normale (tutti senza suffisso)
+      final firstPaths = await ExcelParserService.exportToCSV(payload, baseFilePath);
+      expect(firstPaths.length, 5);
+
+      // 2. Blocca solo uno dei file (es. il primo, tasks)
+      final fileToLock = File(firstPaths.first);
+      final raf = fileToLock.openSync(mode: FileMode.write);
+      raf.lockSync(FileLock.exclusive);
+
+      try {
+        // 3. Secondo export: deve rilevare il blocco su quel file e salvare TUTTI i 5 CSV con suffisso _(1)
+        final secondPaths = await ExcelParserService.exportToCSV(payload, baseFilePath);
+        expect(secondPaths.length, 5);
+        for (final p in secondPaths) {
+          expect(p, contains('_(1).csv'), reason: 'Tutti i file CSV devono avere suffisso consistente _(1)');
+          expect(File(p).existsSync(), isTrue);
+          expect(File(p).lengthSync(), greaterThan(0));
+        }
+      } finally {
+        raf.closeSync();
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Verifica fallimento con messaggio esplicativo se tutti i tentativi alternativi sono bloccati', () async {
+      final tempDir = Directory.systemTemp.createTempSync('acplanner_xlsx_all_locked_');
+      final filePath = '${tempDir.path}/test_export.xlsx';
+      final payload = ExcelParserService.buildExportablePayload(
+        tasks: [],
+        schedule: [],
+        saturationPercentage: 0.0,
+        completionPercentage: 0.0,
+        completedProjectsCount: 0,
+        totalProjectsCount: 0,
+        totalNeededDays: 0,
+        totalPlannedDays: 0,
+        projects: [],
+        modifiers: {},
+      );
+
+      // Blocca il file base e tutti i 5 candidati _(1) ... _(5)
+      final List<RandomAccessFile> lockedHandles = [];
+      try {
+        final firstPath = await ExcelParserService.exportToXLSX(payload, filePath);
+        final cleanPath = firstPath.replaceAll('\\', '/');
+        final base = cleanPath.substring(0, cleanPath.length - '.xlsx'.length);
+
+        final raf0 = File(firstPath).openSync(mode: FileMode.write);
+        raf0.lockSync(FileLock.exclusive);
+        lockedHandles.add(raf0);
+
+        for (int i = 1; i <= 5; i++) {
+          final altFile = File('${base}_($i).xlsx');
+          altFile.writeAsStringSync('busy');
+          final raf = altFile.openSync(mode: FileMode.write);
+          raf.lockSync(FileLock.exclusive);
+          lockedHandles.add(raf);
+        }
+
+        expect(
+          () async => await ExcelParserService.exportToXLSX(payload, filePath),
+          throwsA(predicate((e) =>
+              e is ExportException &&
+              (e.message.contains('Excel') || e.message.contains('bloccato')))),
+        );
+      } finally {
+        for (final h in lockedHandles) {
+          try {
+            h.closeSync();
+          } catch (_) {}
+        }
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Verifica blocco importazione se dimensione file supera 25 MB', () {
+      final tempDir = Directory.systemTemp.createTempSync('acplanner_size_test_');
+      final bigFile = File('${tempDir.path}/huge_file.xlsx');
+      final raf = bigFile.openSync(mode: FileMode.write);
+      raf.truncateSync(ExcelParserService.MAX_IMPORT_FILE_BYTES + 1024);
+      raf.closeSync();
+
+      try {
+        expect(
+          () => ExcelParserService.readExcelRows(bigFile.path),
+          throwsA(predicate((e) =>
+              e is FormatException &&
+              e.message.contains("File troppo grande per l'importazione (max 25 MB)"))),
+        );
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
   });
 }
+
 

@@ -94,5 +94,160 @@ class TestSanityCheckSuite(unittest.TestCase):
         )
         perform_sanity_check(gantt_grid, kpis)
 
+    def test_hours_based_family_completion(self):
+        """Verifica che un task con ore inferiori a 0.99 * W_j non risulti completato anche se ha giorni sufficienti."""
+        from utils import calculate_kpis_python, align_schedule_to_matrix
+        from models import TaskInput
+
+        # Task con W_j = 12.0
+        task = TaskInput(ID_Task="TASK_12H", W_j=12.0)
+
+        # Caso negativo: 2 giorni pianificati con sole 2 ore/giorno = 4 ore totali (< 0.99 * 12.0)
+        # Vecchio criterio a giorni: needed = ceil(12 / 6.0) = 2, planned = 2 -> considerava completato (BUG)
+        schedule_insufficient = [
+            {"task_id": "TASK_12H", "technician_id": "T1", "date": "2026-08-03", "hours": 2.0},
+            {"task_id": "TASK_12H", "technician_id": "T1", "date": "2026-08-04", "hours": 2.0},
+        ]
+        kpis_insufficient = calculate_kpis_python(
+            tasks=[task],
+            schedule=schedule_insufficient,
+            n_max=10,
+            n_vans=5,
+            h_max=6.0,
+            capacity_modifiers=[],
+            start_date_str="2608",
+            horizon_days=5
+        )
+        self.assertEqual(kpis_insufficient["completedTasks"], 0, "Task con 4h su 12h non deve risultare completato")
+
+        # Sanity check coerenza: somma ore schedule == somma ore formatted_results
+        formatted_insufficient = align_schedule_to_matrix(
+            schedule_insufficient,
+            completed_task_ids=[],
+            start_date_str="2608",
+            horizon_days=5,
+            tasks=[task],
+            n_max=10
+        )
+        tot_schedule = sum(e['hours'] for e in schedule_insufficient if e['task_id'] == "TASK_12H")
+        tot_formatted = sum(
+            slot['hours']
+            for day in formatted_insufficient
+            for slot in filter(None, day.get('slots', []))
+            if slot.get('task_id') == "TASK_12H"
+        )
+        self.assertAlmostEqual(tot_schedule, tot_formatted, places=4)
+
+        # Caso positivo: 2 giorni pianificati con 6 ore/giorno = 12 ore totali (>= 0.99 * 12.0)
+        schedule_full = [
+            {"task_id": "TASK_12H", "technician_id": "T1", "date": "2026-08-03", "hours": 6.0},
+            {"task_id": "TASK_12H", "technician_id": "T1", "date": "2026-08-04", "hours": 6.0},
+        ]
+        kpis_full = calculate_kpis_python(
+            tasks=[task],
+            schedule=schedule_full,
+            n_max=10,
+            n_vans=5,
+            h_max=6.0,
+            capacity_modifiers=[],
+            start_date_str="2608",
+            horizon_days=5
+        )
+        self.assertEqual(kpis_full["completedTasks"], 1, "Task con 12h su 12h deve risultare completato")
+
+    def test_saturation_overbooking_exceeds_100(self):
+        """Verifica che un giorno in overbooking (es. 8 pianificati su 6 disponibili) porti la saturazione > 100 e tracci overbooked_days."""
+        from utils import calculate_kpis_python
+        from models import TaskInput
+
+        # 8 task da 6h pianificati lo stesso giorno (2026-08-03, lunedì)
+        tasks = [TaskInput(ID_Task=f"T_{i}", W_j=6.0) for i in range(1, 9)]
+        schedule_overbooked = [
+            {"task_id": f"T_{i}", "technician_id": f"T{i}", "date": "2026-08-03", "hours": 6.0}
+            for i in range(1, 9)
+        ]
+
+        # N_max = 6, chiusura aziendale su tutti gli altri giorni del mese tranne 2026-08-03
+        # In questo modo i disponibili totali del mese sono esattamente 6, e 8 pianificati / 6 = 133.33%
+        import calendar
+        from models import CapacityModifier
+        num_days = calendar.monthrange(2026, 8)[1]
+        modifiers = [
+            CapacityModifier(date=f"2026-08-{d:02d}", chiusura_aziendale=True)
+            for d in range(1, num_days + 1)
+            if d != 3
+        ]
+
+        kpis = calculate_kpis_python(
+            tasks=tasks,
+            schedule=schedule_overbooked,
+            n_max=6,
+            n_vans=4,
+            h_max=6.0,
+            capacity_modifiers=modifiers,
+            start_date_str="2608",
+            horizon_days=1
+        )
+
+        # 8 pianificati / 6 disponibili = 133.33%
+        self.assertGreater(kpis["saturationIndex"], 100.0)
+        self.assertAlmostEqual(kpis["saturationIndex"], 133.33, places=2)
+        self.assertEqual(kpis["overbooked_days"], 1)
+
+    def test_get_base_id_sibling_pairing(self):
+        """Verifica che _A/_B vengano fusi solo in presenza di entrambi i sibling, e che suffissi isolati o _C restino separati."""
+        from utils import calculate_kpis_python
+        from models import TaskInput
+
+        # 1. Caso isolato: solo "LINEA_PRODUZIONE_A" (senza _B) -> deve restare famiglia autonoma
+        t_iso = TaskInput(ID_Task="LINEA_PRODUZIONE_A", W_j=6.0)
+        sch_iso = [{"task_id": "LINEA_PRODUZIONE_A", "technician_id": "T1", "date": "2026-08-03", "hours": 6.0}]
+        kpis_iso = calculate_kpis_python(
+            tasks=[t_iso],
+            schedule=sch_iso,
+            n_max=6,
+            n_vans=4,
+            h_max=6.0,
+            capacity_modifiers=[],
+            start_date_str="2608",
+            horizon_days=1
+        )
+        self.assertEqual(kpis_iso["totalProjects"], 1)
+
+        # 2. Caso coppia canonica: Cantiere1_A + Cantiere1_B -> fusi in 1 sola famiglia "Cantiere1"
+        t_a = TaskInput(ID_Task="Cantiere1_A", W_j=6.0)
+        t_b = TaskInput(ID_Task="Cantiere1_B", W_j=6.0)
+        sch_pair = [
+            {"task_id": "Cantiere1_A", "technician_id": "T1", "date": "2026-08-03", "hours": 6.0},
+            {"task_id": "Cantiere1_B", "technician_id": "T2", "date": "2026-08-03", "hours": 6.0},
+        ]
+        kpis_pair = calculate_kpis_python(
+            tasks=[t_a, t_b],
+            schedule=sch_pair,
+            n_max=6,
+            n_vans=4,
+            h_max=6.0,
+            capacity_modifiers=[],
+            start_date_str="2608",
+            horizon_days=1
+        )
+        self.assertEqual(kpis_pair["totalProjects"], 1)
+
+        # 3. Caso trio con suffisso non canonico: Cantiere1_A + Cantiere1_B + Cantiere1_C -> 2 famiglie (Cantiere1 e Cantiere1_C)
+        t_c = TaskInput(ID_Task="Cantiere1_C", W_j=6.0)
+        sch_trio = list(sch_pair) + [{"task_id": "Cantiere1_C", "technician_id": "T3", "date": "2026-08-03", "hours": 6.0}]
+        kpis_trio = calculate_kpis_python(
+            tasks=[t_a, t_b, t_c],
+            schedule=sch_trio,
+            n_max=6,
+            n_vans=4,
+            h_max=6.0,
+            capacity_modifiers=[],
+            start_date_str="2608",
+            horizon_days=1
+        )
+        self.assertEqual(kpis_trio["totalProjects"], 2)
+
+
 if __name__ == '__main__':
     unittest.main()

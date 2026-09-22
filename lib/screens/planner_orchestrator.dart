@@ -1,3 +1,5 @@
+// ignore_for_file: use_build_context_synchronously
+
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -34,7 +36,9 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
     initBackend();
     startHealthCheck();
 
-    _infeasibilitySub = AppEventBus().on<InfeasibilityDetectedEvent>().listen((event) {
+    _infeasibilitySub = AppEventBus().on<InfeasibilityDetectedEvent>().listen((
+      event,
+    ) {
       if (mounted) {
         AppDialog.show(
           context: context,
@@ -136,7 +140,10 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
                     SizedBox(width: 12),
                     Text(
                       "Ripristina Bozza",
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
                     ),
                   ],
                 ),
@@ -151,13 +158,17 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     HoverButton(
-                      onTap: () => Navigator.pop(context, false), // Rifiuta bozza
+                      onTap: () =>
+                          Navigator.pop(context, false), // Rifiuta bozza
                       backgroundColor: Colors.red.withValues(alpha: 0.1),
                       hoverColorOverride: Colors.red.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(10),
                       enableShadow: false,
                       child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
                         child: Text(
                           "INIZIA DA ZERO",
                           style: TextStyle(
@@ -170,13 +181,21 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
                     ),
                     const SizedBox(width: 12),
                     HoverButton(
-                      onTap: () => Navigator.pop(context, true), // Ripristina bozza
+                      onTap: () =>
+                          Navigator.pop(context, true), // Ripristina bozza
                       backgroundColor: Theme.of(context).colorScheme.primary,
-                      hoverColorOverride: Color.lerp(Theme.of(context).colorScheme.primary, Colors.white, 0.15),
+                      hoverColorOverride: Color.lerp(
+                        Theme.of(context).colorScheme.primary,
+                        Colors.white,
+                        0.15,
+                      ),
                       borderRadius: BorderRadius.circular(10),
                       enableShadow: true,
                       child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 10,
+                        ),
                         child: Text(
                           "RIPRISTINA CALENDARIO",
                           style: TextStyle(
@@ -233,7 +252,7 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
       final backendManager = context.read<BackendManager>();
       final apiService = context.read<ApiService>();
       await backendManager.initBackend(apiService);
-      
+
       if (mounted) {
         await context.read<SolverState>().checkBackendHealth();
       }
@@ -252,7 +271,13 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
                   children: [
                     Icon(Icons.error_outline, color: Colors.red, size: 28),
                     SizedBox(width: 12),
-                    Text("Errore Critico Backend", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                    Text(
+                      "Errore Critico Backend",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -424,7 +449,12 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
         }
       }
     } catch (e) {
-      if (mounted) AppNotification.showError(context, "Errore durante l'apertura del file: $e");
+      if (mounted) {
+        AppNotification.showError(
+          context,
+          "Errore durante l'apertura del file: $e",
+        );
+      }
     }
   }
 
@@ -453,7 +483,10 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
                     SizedBox(width: 12),
                     Text(
                       "Vincoli Incompatibili",
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
                     ),
                   ],
                 ),
@@ -507,13 +540,21 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
         dataState: context.read<DataState>(),
       );
       if (success && mounted) {
-        AppNotification.showSuccess(context, "Agenda ottimizzata con successo!");
+        AppNotification.showSuccess(
+          context,
+          "Agenda ottimizzata con successo!",
+        );
         triggerAutoSave();
       }
     } catch (e, stack) {
       AppLogger.error('PLANNER', "CRITICAL ERROR durante ottimizzazione: $e");
       AppLogger.error('PLANNER', stack.toString());
-      if (mounted) AppNotification.showError(context, "Errore interno durante il calcolo: $e");
+      if (mounted) {
+        AppNotification.showError(
+          context,
+          "Errore interno durante il calcolo: $e",
+        );
+      }
     }
   }
 

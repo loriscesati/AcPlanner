@@ -1,5 +1,8 @@
+// ignore_for_file: constant_identifier_names
+
 import 'dart:io';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:excel/excel.dart';
 import 'package:archive/archive.dart';
 import '../models/planner_models.dart';
@@ -76,9 +79,33 @@ class ExcelParserService {
     'Venditore': 'venditore',
   };
 
-  /// Carica e parsa un file Excel localmente
+  /// Dimensione massima consentita per l'importazione (25 MB)
+  static const int MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+
+  // Espressioni regolari precompilate (SSOT per performance di parsing ed esportazione)
+  static final RegExp _newlineRegExp = RegExp(r'\r?\n');
+  static final RegExp _trailingZerosRegExp = RegExp(r'\.?0+$');
+  static final RegExp _xmlTagRegExp = RegExp(r'<[^>]*>');
+  static final RegExp _tableRegExp = RegExp(r'<table:table\b[^>]*>(.*?)</table:table>', dotAll: true);
+  static final RegExp _rowRegExp = RegExp(r'<table:table-row\b[^>]*>(.*?)</table:table-row>', dotAll: true);
+  static final RegExp _cellRegExp = RegExp(r'<table:table-cell\b([^>]*?)>(.*?)</table:table-cell>|<table:table-cell\b([^>]*?)\s*/>', dotAll: true);
+  static final RegExp _textRegExp = RegExp(r'<text:p\b[^>]*>(.*?)</text:p>', dotAll: true);
+  static final RegExp _repeatedRegExp = RegExp(r'table:number-columns-repeated="(\d+)"');
+  static final RegExp _officeValueRegExp = RegExp(r'office:value="([^"]*)"');
+  static final RegExp _officeStringValueRegExp = RegExp(r'office:string-value="([^"]*)"');
+
   /// Carica e parsa un file Excel, CSV o ODS localmente
   static List<Map<String, dynamic>> readExcelRows(String filePath) {
+    final file = File(filePath);
+    final fileSize = file.existsSync() ? file.lengthSync() : 0;
+    debugPrint('[IMPORT] Ingestion file: $filePath (dimensione: $fileSize byte)');
+
+    if (file.existsSync() && file.lengthSync() > MAX_IMPORT_FILE_BYTES) {
+      throw const FormatException(
+        "File troppo grande per l'importazione (max 25 MB). Il planner lavora su un orizzonte mensile; verificare di aver selezionato il file corretto.",
+      );
+    }
+
     final ext = filePath.split('.').last.toLowerCase();
     
     if (ext == 'csv') {
@@ -88,7 +115,7 @@ class ExcelParserService {
       return _readOdsRows(filePath);
     }
 
-    final bytes = File(filePath).readAsBytesSync();
+    final bytes = file.readAsBytesSync();
     final excel = Excel.decodeBytes(bytes);
     final List<Map<String, dynamic>> rows = [];
 
@@ -127,7 +154,7 @@ class ExcelParserService {
       content = latin1.decode(bytes);
     }
     
-    final lines = content.split(RegExp(r'\r?\n'));
+    final lines = content.split(_newlineRegExp);
     if (lines.isEmpty) return [];
     
     // Rimuove righe vuote in fondo
@@ -247,48 +274,40 @@ class ExcelParserService {
     final contentXml = utf8.decode(contentFile.content as List<int>);
     final List<Map<String, dynamic>> rows = [];
     
-    final tableRegExp = RegExp(r'<table:table\b[^>]*>(.*?)</table:table>', dotAll: true);
-    final tableMatches = tableRegExp.allMatches(contentXml);
+    final tableMatches = _tableRegExp.allMatches(contentXml);
     if (tableMatches.isEmpty) return [];
     
     final firstTableXml = tableMatches.first.group(1) ?? '';
     
-    final rowRegExp = RegExp(r'<table:table-row\b[^>]*>(.*?)</table:table-row>', dotAll: true);
-    final rowMatches = rowRegExp.allMatches(firstTableXml);
+    final rowMatches = _rowRegExp.allMatches(firstTableXml);
     final List<List<String>> parsedGrid = [];
-    
-    final cellRegExp = RegExp(r'<table:table-cell\b([^>]*?)>(.*?)</table:table-cell>|<table:table-cell\b([^>]*?)\s*/>', dotAll: true);
-    final textRegExp = RegExp(r'<text:p\b[^>]*>(.*?)</text:p>', dotAll: true);
-    final repeatedRegExp = RegExp(r'table:number-columns-repeated="(\d+)"');
-    final officeValueRegExp = RegExp(r'office:value="([^"]*)"');
-    final officeStringValueRegExp = RegExp(r'office:string-value="([^"]*)"');
 
     for (final rowMatch in rowMatches) {
       final rowXml = rowMatch.group(1) ?? '';
       final List<String> parsedRow = [];
       
-      final cellMatches = cellRegExp.allMatches(rowXml);
+      final cellMatches = _cellRegExp.allMatches(rowXml);
       for (final cellMatch in cellMatches) {
         final attrs = (cellMatch.group(1) ?? cellMatch.group(3) ?? '');
         final cellBody = cellMatch.group(2) ?? '';
         
         int repeated = 1;
-        final repMatch = repeatedRegExp.firstMatch(attrs);
+        final repMatch = _repeatedRegExp.firstMatch(attrs);
         if (repMatch != null) {
           repeated = int.tryParse(repMatch.group(1) ?? '1') ?? 1;
         }
         
         String val = '';
-        final textMatch = textRegExp.firstMatch(cellBody);
+        final textMatch = _textRegExp.firstMatch(cellBody);
         if (textMatch != null) {
           val = textMatch.group(1) ?? '';
-          val = val.replaceAll(RegExp(r'<[^>]*>'), '');
+          val = val.replaceAll(_xmlTagRegExp, '');
         } else {
-          final stringValMatch = officeStringValueRegExp.firstMatch(attrs);
+          final stringValMatch = _officeStringValueRegExp.firstMatch(attrs);
           if (stringValMatch != null) {
             val = stringValMatch.group(1) ?? '';
           } else {
-            final valMatch = officeValueRegExp.firstMatch(attrs);
+            final valMatch = _officeValueRegExp.firstMatch(attrs);
             if (valMatch != null) {
               val = valMatch.group(1) ?? '';
             }
@@ -615,20 +634,60 @@ class ExcelParserService {
     });
 
     return tables;
+  }  static bool _isFileLocked(FileSystemException e) {
+    final errorCode = e.osError?.errorCode ?? -1;
+    final msg = '${e.message.toLowerCase()} ${e.osError?.message.toLowerCase() ?? ""}';
+    return errorCode == 32 || // ERROR_SHARING_VIOLATION (Windows)
+        errorCode == 33 || // ERROR_LOCK_VIOLATION (Windows)
+        errorCode == 5 ||  // ERROR_ACCESS_DENIED (Windows)
+        errorCode == 13 || // EACCES (POSIX)
+        msg.contains('being used by another process') ||
+        msg.contains('sharing violation') ||
+        msg.contains('in uso') ||
+        msg.contains('bloccato') ||
+        msg.contains('access is denied') ||
+        msg.contains('accesso negato') ||
+        msg.contains('permission denied') ||
+        msg.contains('file in use');
+  }
+
+  /// Funzione statica isolata per la serializzazione dei buffer CSV in background.
+  static Map<String, String> _encodeCsvPayload(Map<String, TabularTable> payload) {
+    final Map<String, String> csvBuffers = {};
+
+    payload.forEach((name, table) {
+      final buffer = StringBuffer();
+      final headerLine = table.headers.map((h) => _toCsvValue(h)).join(',');
+      buffer.writeln(headerLine);
+      for (var row in table.rows) {
+        final rowLine = row.map((cell) => _toCsvValue(cell)).join(',');
+        buffer.writeln(rowLine);
+      }
+      csvBuffers[name] = buffer.toString();
+    });
+
+    return csvBuffers;
   }
 
   /// Esporta le tabelle in più file CSV UTF-8.
-  static List<String> exportToCSV(Map<String, TabularTable> payload, String baseFilePath) {
+  static Future<List<String>> exportToCSV(Map<String, TabularTable> payload, String baseFilePath) async {
+    final totalSw = Stopwatch()..start();
     try {
       final yyyyMm = _getYearMonth(payload);
       AppLogger.info('EXPORT_SERVICE', 'Avvio export CSV su path base: $baseFilePath con periodo $yyyyMm');
-      final List<String> generatedPaths = [];
       
       final cleanPath = baseFilePath.replaceAll('\\', '/');
       final lastSlash = cleanPath.lastIndexOf('/');
       final String dirPath = lastSlash != -1 ? cleanPath.substring(0, lastSlash) : '.';
 
-      payload.forEach((name, table) {
+      // 1. Serializzazione dei contenuti CSV in un isolate di background via compute()
+      final serializeSw = Stopwatch()..start();
+      final Map<String, String> csvBuffers = await compute(_encodeCsvPayload, payload);
+      serializeSw.stop();
+
+      final writeSw = Stopwatch()..start();
+      final Map<String, String> tableBaseNames = {};
+      payload.forEach((name, _) {
         String customName;
         if (name == 'Tasks') {
           customName = 'acplanner_tasks_$yyyyMm';
@@ -641,46 +700,139 @@ class ExcelParserService {
         } else {
           customName = 'acplanner_${name.toLowerCase()}_$yyyyMm';
         }
+        tableBaseNames[name] = customName;
+      });
 
-        final filePath = '$dirPath/$customName.csv';
-        final file = File(filePath);
-        final buffer = StringBuffer();
-        
-        // Intestazioni
-        final headerLine = table.headers.map((h) => _toCsvValue(h)).join(',');
-        buffer.writeln(headerLine);
-        
-        // Righe
-        for (var row in table.rows) {
-          final rowLine = row.map((cell) => _toCsvValue(cell)).join(',');
-          buffer.writeln(rowLine);
+      // 2. Risolvi il suffisso per TUTTI i fogli prima di effettuare qualsiasi scrittura,
+      // per garantire coerenza ed evitare fogli parzialmente aggiornati / disallineati.
+      String? resolvedSuffix;
+
+      for (int attempt = 0; attempt <= 5; attempt++) {
+        final suffix = attempt == 0 ? '' : '_($attempt)';
+        bool anyLocked = false;
+        String? lockedPath;
+        dynamic lockedException;
+
+        for (final baseName in tableBaseNames.values) {
+          final targetPath = '$dirPath/$baseName$suffix.csv';
+          final file = File(targetPath);
+          if (file.existsSync()) {
+            try {
+              final raf = file.openSync(mode: FileMode.append);
+              try {
+                raf.lockSync(FileLock.exclusive);
+                raf.unlockSync();
+              } finally {
+                raf.closeSync();
+              }
+            } on FileSystemException catch (e) {
+              if (_isFileLocked(e)) {
+                anyLocked = true;
+                lockedPath = targetPath;
+                lockedException = e;
+                break;
+              }
+              rethrow;
+            }
+          }
         }
-        
-        file.writeAsStringSync(buffer.toString(), encoding: utf8);
-        
-        // Sanity checks di correttezza e persistenza file
+
+        if (!anyLocked) {
+          resolvedSuffix = suffix;
+          break;
+        } else {
+          if (attempt < 5) {
+            final nextSuffix = '_(${attempt + 1})';
+            debugPrint('[EXCEL_PARSER] exportToCSV: original file "$lockedPath" locked ($lockedException). Retrying all CSVs with alternative suffix: "$nextSuffix"');
+          } else {
+            debugPrint('[EXCEL_PARSER] exportToCSV: all attempts failed, file "$lockedPath" still locked ($lockedException)');
+            throw ExportException(
+              "Uno o più file CSV ('$lockedPath') sono attualmente aperti o bloccati da un altro programma (es. Excel). Chiudili e riprova.",
+              lockedException.toString(),
+            );
+          }
+        }
+      }
+
+      final String finalSuffix = resolvedSuffix ?? '';
+      final List<String> generatedPaths = [];
+
+      // 3. Scrivi tutti i file con il suffisso coerente
+      for (final entry in payload.entries) {
+        final name = entry.key;
+        final table = entry.value;
+        final baseName = tableBaseNames[name]!;
+        final filePath = '$dirPath/$baseName$finalSuffix.csv';
+        final file = File(filePath);
+        final content = csvBuffers[name]!;
+
+        try {
+          file.writeAsStringSync(content, encoding: utf8, flush: true);
+        } on FileSystemException catch (e) {
+          debugPrint('[EXCEL_PARSER] exportToCSV: write failed on "$filePath": $e');
+          throw ExportException(
+            "Errore durante la scrittura del file CSV '$filePath': ${e.message}",
+            e.toString(),
+          );
+        }
+
         assert(file.existsSync(), 'Il file CSV non è stato creato correttamente: $filePath');
-        
         final lines = file.readAsLinesSync(encoding: utf8);
         final firstLine = lines.isNotEmpty ? lines.first : '';
+        final headerLine = table.headers.map((h) => _toCsvValue(h)).join(',');
         assert(firstLine == headerLine, 'La prima riga del file CSV generato non corrisponde agli header previsti!');
-        
+
         AppLogger.info('EXPORT_SERVICE', '[CSV_WRITTEN] path=$filePath lines=${table.rows.length + 1}');
         AppLogger.info('EXPORT_SERVICE', '[CSV_HEADER] preview=$firstLine');
-        AppLogger.info('EXPORT_SERVICE', 'Filename finale export: $customName.csv');
-        
+        AppLogger.info('EXPORT_SERVICE', 'Filename finale export: $baseName$finalSuffix.csv');
+
         generatedPaths.add(filePath);
-      });
-      
+      }
+
+      writeSw.stop();
+      totalSw.stop();
+      if (kDebugMode) {
+        debugPrint('[EXPORT_CSV_PERF] Totale: ${totalSw.elapsedMilliseconds}ms (Serializzazione compute: ${serializeSw.elapsedMilliseconds}ms, Scrittura I/O: ${writeSw.elapsedMilliseconds}ms)');
+      }
+
       return generatedPaths;
     } catch (e, stack) {
+      if (e is ExportException) rethrow;
       _handleExportError(e, stack, baseFilePath, 'Export CSV');
     }
   }
 
+  /// Funzione statica isolata per la codifica XLSX in background via compute().
+  static List<int>? _encodeXlsxPayload(Map<String, TabularTable> payload) {
+    final excel = Excel.createExcel();
+
+    payload.forEach((name, table) {
+      final sheet = excel[name];
+
+      // Scrive gli header
+      sheet.appendRow(table.headers.map((h) => _toCellValue(h)).toList());
+
+      // Scrive le righe
+      for (var row in table.rows) {
+        sheet.appendRow(row.map((c) => _toCellValue(c)).toList());
+      }
+
+      // Calcola larghezze e fa l'auto-fit delle colonne
+      _autoFitColumns(sheet, table.headers, table.rows);
+    });
+
+    // Elimina il foglio di default 'Sheet1'
+    if (excel.tables.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
+
+    return excel.encode();
+  }
+
   /// Esporta le tabelle in un unico file Excel (.xlsx).
-  static String exportToXLSX(Map<String, TabularTable> payload, String filePath) {
+  static Future<String> exportToXLSX(Map<String, TabularTable> payload, String filePath) async {
     String finalFilePath = filePath;
+    final totalSw = Stopwatch()..start();
     try {
       final yyyyMm = _getYearMonth(payload);
       AppLogger.info('EXPORT_SERVICE', 'Avvio export XLSX su path: $filePath con periodo $yyyyMm');
@@ -689,49 +841,63 @@ class ExcelParserService {
       final lastSlash = cleanPath.lastIndexOf('/');
       final String dirPath = lastSlash != -1 ? cleanPath.substring(0, lastSlash) : '.';
       
-      final customName = 'acplanner_export_$yyyyMm.xlsx';
-      finalFilePath = '$dirPath/$customName';
-      
-      final excel = Excel.createExcel();
-      
+      final baseName = 'acplanner_export_$yyyyMm';
+      final origPath = '$dirPath/$baseName.xlsx';
+      finalFilePath = origPath;
+
+      // 1. Serializzazione ed encoding XLSX in un isolate di background via compute()
+      final serializeSw = Stopwatch()..start();
+      final bytes = await compute(_encodeXlsxPayload, payload);
+      serializeSw.stop();
+
+      // Audit log delle tabelle scritte
       payload.forEach((name, table) {
-        final sheet = excel[name];
-        
-        // Scrive gli header
-        sheet.appendRow(table.headers.map((h) => _toCellValue(h)).toList());
-        
-        // Scrive le righe
-        for (var row in table.rows) {
-          sheet.appendRow(row.map((c) => _toCellValue(c)).toList());
-        }
-        
-        // Calcola larghezze e fa l'auto-fit delle colonne
-        _autoFitColumns(sheet, table.headers, table.rows);
-        
         AppLogger.info('EXPORT_SERVICE', '[SHEET_WRITTEN] name=$name rows=${table.rows.length}');
       });
-      
-      // Elimina il foglio di default 'Sheet1'
-      if (excel.tables.containsKey('Sheet1')) {
-        excel.delete('Sheet1');
+
+      final writeSw = Stopwatch()..start();
+      String? resolvedPath;
+
+      for (int attempt = 0; attempt <= 5; attempt++) {
+        final candidateName = attempt == 0 ? '$baseName.xlsx' : '${baseName}_($attempt).xlsx';
+        final candidatePath = '$dirPath/$candidateName';
+        final file = File(candidatePath);
+
+        try {
+          if (bytes != null) {
+            file.writeAsBytesSync(bytes, flush: true);
+          }
+          assert(file.existsSync(), 'Il file Excel non è stato creato correttamente: $candidatePath');
+          
+          resolvedPath = candidatePath;
+          finalFilePath = candidatePath;
+          
+          AppLogger.info('EXPORT_SERVICE', '[XLSX_WRITTEN] path=$candidatePath bytes=${file.lengthSync()} sheets=${payload.keys.toList()}');
+          AppLogger.info('EXPORT_SERVICE', 'Filename finale export: $candidateName');
+          break;
+        } on FileSystemException catch (e) {
+          if (_isFileLocked(e) && attempt < 5) {
+            final nextName = '${baseName}_(${attempt + 1}).xlsx';
+            debugPrint('[EXCEL_PARSER] exportToXLSX: original file "$candidatePath" locked ($e). Retrying with alternative: "$dirPath/$nextName"');
+            continue;
+          }
+          debugPrint('[EXCEL_PARSER] exportToXLSX: writing "$candidatePath" failed: $e');
+          throw ExportException(
+            "Il file '$candidatePath' è attualmente aperto o bloccato da un altro programma (es. Excel). Chiudilo e riprova.",
+            e.toString(),
+          );
+        }
+      }
+
+      writeSw.stop();
+      totalSw.stop();
+      if (kDebugMode) {
+        debugPrint('[EXPORT_XLSX_PERF] Totale: ${totalSw.elapsedMilliseconds}ms (Serializzazione/Encode compute: ${serializeSw.elapsedMilliseconds}ms, Scrittura I/O: ${writeSw.elapsedMilliseconds}ms)');
       }
       
-      final file = File(finalFilePath);
-      final bytes = excel.encode();
-      if (bytes != null) {
-        file.writeAsBytesSync(bytes);
-      }
-      
-      // Sanity checks
-      assert(file.existsSync(), 'Il file Excel non è stato creato correttamente: $finalFilePath');
-      assert(excel.tables.length == payload.length, 
-          'Il numero di fogli nel workbook (${excel.tables.length}) non corrisponde a quello atteso (${payload.length})');
-      
-      AppLogger.info('EXPORT_SERVICE', '[XLSX_WRITTEN] path=$finalFilePath bytes=${file.lengthSync()} sheets=${excel.tables.keys.toList()}');
-      AppLogger.info('EXPORT_SERVICE', 'Filename finale export: $customName');
-      
-      return finalFilePath;
+      return resolvedPath ?? finalFilePath;
     } catch (e, stack) {
+      if (e is ExportException) rethrow;
       _handleExportError(e, stack, finalFilePath, 'Export XLSX');
     }
   }
@@ -743,7 +909,7 @@ class ExcelParserService {
     
     String str;
     if (value is double) {
-      str = value.toStringAsFixed(4).replaceAll(RegExp(r'\.?0+$'), '');
+      str = value.toStringAsFixed(4).replaceAll(_trailingZerosRegExp, '');
     } else {
       str = value.toString();
     }

@@ -1,16 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
-from PyInstaller.utils.hooks import collect_all
+import os
 
 datas, binaries, hiddenimports = collect_all('ortools')
 
-# Aggiunge le librerie di runtime di sistema se presenti
-binaries += [
-    ('C:\\Windows\\System32\\vcruntime140.dll', '.'),
-    ('C:\\Windows\\System32\\vcruntime140_1.dll', '.'),
-    ('C:\\Windows\\System32\\msvcp140.dll', '.')
-]
+# Aggiunge le librerie di runtime di sistema se presenti dinamicamente
+sys32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+for dll in ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'):
+    dll_path = os.path.join(sys32, dll)
+    if os.path.exists(dll_path):
+        binaries.append((dll_path, '.'))
 
 a = Analysis(
     ['backend\\main.py'],

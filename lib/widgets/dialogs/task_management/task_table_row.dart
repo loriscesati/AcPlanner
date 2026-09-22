@@ -55,20 +55,26 @@ class TaskTableRow extends StatelessWidget {
       indicatorColor = colorScheme.secondary;
     }
 
-    final canBeSplit = task.canBeSplit(config.nMax, config.hMax, config.overtimeLimit, data.tasks, data.modifiers);
-    
+    final canBeSplit = task.canBeSplit(
+      config.nMax,
+      config.hMax,
+      config.overtimeLimit,
+      data.tasks,
+      data.modifiers,
+    );
+
     final isEven = index % 2 == 0;
     final rowBgColor = isSplit
         ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.1)
         : hasError
-            ? colorScheme.errorContainer.withValues(alpha: 0.08)
-            : canBeSplit
-                ? Colors.amber.withValues(alpha: 0.15)
-                : hasWarning
-                    ? Colors.amber.withValues(alpha: 0.05)
-                    : (isEven
-                        ? colorScheme.onSurface.withValues(alpha: 0.04)
-                        : Colors.transparent);
+        ? colorScheme.errorContainer.withValues(alpha: 0.08)
+        : canBeSplit
+        ? Colors.amber.withValues(alpha: 0.15)
+        : hasWarning
+        ? Colors.amber.withValues(alpha: 0.05)
+        : (isEven
+              ? colorScheme.onSurface.withValues(alpha: 0.04)
+              : Colors.transparent);
 
     final rowContent = Container(
       decoration: BoxDecoration(
@@ -203,7 +209,9 @@ class TaskTableRow extends StatelessWidget {
         ],
         if (indicatorIcon != null) ...[
           Tooltip(
-            message: status.isOk ? "Modificato manualmente" : (status.message ?? ""),
+            message: status.isOk
+                ? "Modificato manualmente"
+                : (status.message ?? ""),
             child: InkWell(
               borderRadius: BorderRadius.circular(12),
               onTap: status.isOk
@@ -221,15 +229,35 @@ class TaskTableRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                task.id,
-                style: TextStyle(
-                  fontWeight: rowFontWeight,
-                  color: rowTextColor,
-                  fontSize: 15,
-                ),
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      task.id,
+                      style: TextStyle(
+                        fontWeight: rowFontWeight,
+                        color: rowTextColor,
+                        fontSize: 15,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
+                  if (task.isFixed || task.preemptionLock) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: task.isFixed
+                          ? "Data fissa"
+                          : "Cantiere bloccato",
+                      child: Icon(
+                        Icons.lock_rounded,
+                        size: 13,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ],
               ),
               if (task.idCommessa != null || task.idLavorazione != null)
                 Text(
@@ -283,13 +311,17 @@ class TaskTableRow extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  isHard ? Icons.error_outline_rounded : Icons.warning_amber_rounded,
+                  isHard
+                      ? Icons.error_outline_rounded
+                      : Icons.warning_amber_rounded,
                   color: isHard ? colorScheme.error : Colors.amber.shade800,
                   size: 24,
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  isHard ? "Errore Bloccante Cantiere" : "Avviso di Frammentazione",
+                  isHard
+                      ? "Errore Bloccante Cantiere"
+                      : "Avviso di Frammentazione",
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 17,
@@ -302,10 +334,14 @@ class TaskTableRow extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: (isHard ? colorScheme.error : Colors.amber).withValues(alpha: 0.08),
+                color: (isHard ? colorScheme.error : Colors.amber).withValues(
+                  alpha: 0.08,
+                ),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: (isHard ? colorScheme.error : Colors.amber).withValues(alpha: 0.3),
+                  color: (isHard ? colorScheme.error : Colors.amber).withValues(
+                    alpha: 0.3,
+                  ),
                 ),
               ),
               child: Column(
@@ -313,7 +349,10 @@ class TaskTableRow extends StatelessWidget {
                 children: [
                   Text(
                     "Cantiere ${task.id}",
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -327,7 +366,10 @@ class TaskTableRow extends StatelessWidget {
               const SizedBox(height: 14),
               Text(
                 "Cantieri concorrenti nello stesso giorno (${status.dateString ?? ''}):",
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -346,7 +388,9 @@ class TaskTableRow extends StatelessWidget {
                       id,
                       style: TextStyle(
                         fontSize: 11,
-                        fontWeight: isSelf ? FontWeight.bold : FontWeight.normal,
+                        fontWeight: isSelf
+                            ? FontWeight.bold
+                            : FontWeight.normal,
                       ),
                     ),
                   );
@@ -579,6 +623,46 @@ class TaskTableRow extends StatelessWidget {
                 final formattedStr =
                     "${selected.year}-${selected.month.toString().padLeft(2, '0')}-${selected.day.toString().padLeft(2, '0')}";
 
+                if (isStart && (task.isTrasferta ?? false)) {
+                  final int durationDays = task
+                      .calculateRequiredWorkforceVector(hMax: config.hMax)
+                      .length;
+                  final int availableDays = selected.weekday >= 6
+                      ? 0
+                      : 6 - selected.weekday;
+                  if (durationDays > availableDays) {
+                    final int remaining = durationDays - availableDays;
+                    AppDialog.show(
+                      // ignore: use_build_context_synchronously
+                      context: context,
+                      child: BaseDialogFrame(
+                        width: 450,
+                        onClose: () => Navigator.pop(context),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              "Azione non consentita",
+                              style: TextStyle(
+                                color: Colors.red,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              "Il cantiere ${task.id} non può iniziare il $formattedStr, in quanto essendo in trasferta e durando $durationDays giorni lavorativi sforerebbe. Rimarrebbero quindi $remaining giorni lavorativi fuori dalla trasferta.",
+                              style: const TextStyle(fontSize: 14, height: 1.4),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                }
+
                 data.updateTaskProperty(
                   task.id,
                   (t) => isStart
@@ -753,6 +837,78 @@ class TaskTableRow extends StatelessWidget {
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.compact,
         onChanged: (val) {
+          if (val == true) {
+            final int durationDays = task
+                .calculateRequiredWorkforceVector(hMax: config.hMax)
+                .length;
+
+            if (durationDays > 5) {
+              AppDialog.show(
+                context: context,
+                child: BaseDialogFrame(
+                  width: 450,
+                  onClose: () => Navigator.pop(context),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Azione non consentita",
+                        style: TextStyle(
+                          color: Colors.red,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        "Il cantiere ${task.id} non può essere inserito in trasferta in quanto dura $durationDays giorni. La massima durata per un cantiere in trasferta è di 5 giorni lavorativi.",
+                        style: const TextStyle(fontSize: 14, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+              return;
+            }
+
+            if (task.startDateUserJ != null) {
+              final dt = DateTime.tryParse(task.startDateUserJ!.split('T')[0]);
+              if (dt != null) {
+                final int availableDays = dt.weekday >= 6 ? 0 : 6 - dt.weekday;
+                if (durationDays > availableDays) {
+                  final int remaining = durationDays - availableDays;
+                  AppDialog.show(
+                    context: context,
+                    child: BaseDialogFrame(
+                      width: 450,
+                      onClose: () => Navigator.pop(context),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            "Azione non consentita",
+                            style: TextStyle(
+                              color: Colors.red,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            "Il cantiere ${task.id} non può andare in trasferta in quanto iniziando il ${task.startDateUserJ}, ci saranno dopo solo $availableDays giorni lavorativi. Rimarrebbero quindi $remaining giorni lavorativi fuori dalla trasferta.",
+                            style: const TextStyle(fontSize: 14, height: 1.4),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                  return;
+                }
+              }
+            }
+          }
           data.updateTaskProperty(
             task.id,
             (t) => t.copyWith(

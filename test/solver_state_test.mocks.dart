@@ -81,69 +81,6 @@ class MockApiService extends _i1.Mock implements _i3.ApiService {
           as _i5.Future<_i2.Result<bool>>);
 
   @override
-  _i5.Future<_i2.Result<Map<String, dynamic>>> optimizePlanning({
-    required List<Map<String, dynamic>>? tasks,
-    required Map<String, dynamic>? globalSettings,
-    required List<Map<String, dynamic>>? capacityModifiers,
-    required String? startDate,
-    bool? repairAfterDrop = false,
-  }) =>
-      (super.noSuchMethod(
-            Invocation.method(#optimizePlanning, [], {
-              #tasks: tasks,
-              #globalSettings: globalSettings,
-              #capacityModifiers: capacityModifiers,
-              #startDate: startDate,
-              #repairAfterDrop: repairAfterDrop,
-            }),
-            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
-              _FakeResult_1<Map<String, dynamic>>(
-                this,
-                Invocation.method(#optimizePlanning, [], {
-                  #tasks: tasks,
-                  #globalSettings: globalSettings,
-                  #capacityModifiers: capacityModifiers,
-                  #startDate: startDate,
-                  #repairAfterDrop: repairAfterDrop,
-                }),
-              ),
-            ),
-          )
-          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
-
-  @override
-  _i5.Future<_i2.Result<Map<String, dynamic>>> getJobStatus(
-    String? jobId, {
-    Map<String, dynamic>? lastResponse,
-  }) =>
-      (super.noSuchMethod(
-            Invocation.method(
-              #getJobStatus,
-              [jobId],
-              {#lastResponse: lastResponse},
-            ),
-            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
-              _FakeResult_1<Map<String, dynamic>>(
-                this,
-                Invocation.method(
-                  #getJobStatus,
-                  [jobId],
-                  {#lastResponse: lastResponse},
-                ),
-              ),
-            ),
-          )
-          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
-
-  @override
-  bool isSemanticEqual(Map<String, dynamic>? a, Map<String, dynamic>? b) =>
-      (super.noSuchMethod(
-            Invocation.method(#isSemanticEqual, [a, b]),
-            returnValue: false,
-          )
-          as bool);
-
-  @override
   _i5.Future<_i2.Result<Map<String, dynamic>>> getSettingsSchema() =>
       (super.noSuchMethod(
             Invocation.method(#getSettingsSchema, []),
@@ -157,11 +94,60 @@ class MockApiService extends _i1.Mock implements _i3.ApiService {
           as _i5.Future<_i2.Result<Map<String, dynamic>>>);
 
   @override
-  void validateIncomingPayload(Map<String, dynamic>? data) =>
-      super.noSuchMethod(
-        Invocation.method(#validateIncomingPayload, [data]),
-        returnValueForMissingStub: null,
-      );
+  _i5.Future<_i2.Result<Map<String, dynamic>>> getSolverSettingsRegistry() =>
+      (super.noSuchMethod(
+            Invocation.method(#getSolverSettingsRegistry, []),
+            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
+              _FakeResult_1<Map<String, dynamic>>(
+                this,
+                Invocation.method(#getSolverSettingsRegistry, []),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
+
+  @override
+  _i5.Future<_i2.Result<List<Map<String, dynamic>>>>
+  getSolverSettingsMetadata() =>
+      (super.noSuchMethod(
+            Invocation.method(#getSolverSettingsMetadata, []),
+            returnValue:
+                _i5.Future<_i2.Result<List<Map<String, dynamic>>>>.value(
+                  _FakeResult_1<List<Map<String, dynamic>>>(
+                    this,
+                    Invocation.method(#getSolverSettingsMetadata, []),
+                  ),
+                ),
+          )
+          as _i5.Future<_i2.Result<List<Map<String, dynamic>>>>);
+
+  @override
+  _i5.Future<_i2.Result<Map<String, dynamic>>> optimizePlanning({
+    required List<Map<String, dynamic>>? tasks,
+    required Map<String, dynamic>? globalSettings,
+    required List<Map<String, dynamic>>? capacityModifiers,
+    required String? startDate,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#optimizePlanning, [], {
+              #tasks: tasks,
+              #globalSettings: globalSettings,
+              #capacityModifiers: capacityModifiers,
+              #startDate: startDate,
+            }),
+            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
+              _FakeResult_1<Map<String, dynamic>>(
+                this,
+                Invocation.method(#optimizePlanning, [], {
+                  #tasks: tasks,
+                  #globalSettings: globalSettings,
+                  #capacityModifiers: capacityModifiers,
+                  #startDate: startDate,
+                }),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
 
   @override
   _i5.Future<_i2.Result<Map<String, dynamic>>> recomputePlanning({
@@ -193,6 +179,58 @@ class MockApiService extends _i1.Mock implements _i3.ApiService {
             ),
           )
           as _i5.Future<_i2.Result<Map<String, dynamic>>>);
+
+  @override
+  _i5.Future<_i2.Result<Map<String, dynamic>>> getJobStatus(
+    String? jobId, {
+    Map<String, dynamic>? lastResponse,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(
+              #getJobStatus,
+              [jobId],
+              {#lastResponse: lastResponse},
+            ),
+            returnValue: _i5.Future<_i2.Result<Map<String, dynamic>>>.value(
+              _FakeResult_1<Map<String, dynamic>>(
+                this,
+                Invocation.method(
+                  #getJobStatus,
+                  [jobId],
+                  {#lastResponse: lastResponse},
+                ),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<Map<String, dynamic>>>);
+
+  @override
+  _i5.Future<_i2.Result<bool>> stopOptimization(String? jobId) =>
+      (super.noSuchMethod(
+            Invocation.method(#stopOptimization, [jobId]),
+            returnValue: _i5.Future<_i2.Result<bool>>.value(
+              _FakeResult_1<bool>(
+                this,
+                Invocation.method(#stopOptimization, [jobId]),
+              ),
+            ),
+          )
+          as _i5.Future<_i2.Result<bool>>);
+
+  @override
+  bool isSemanticEqual(Map<String, dynamic>? a, Map<String, dynamic>? b) =>
+      (super.noSuchMethod(
+            Invocation.method(#isSemanticEqual, [a, b]),
+            returnValue: false,
+          )
+          as bool);
+
+  @override
+  void validateIncomingPayload(Map<String, dynamic>? data) =>
+      super.noSuchMethod(
+        Invocation.method(#validateIncomingPayload, [data]),
+        returnValueForMissingStub: null,
+      );
 }
 
 /// A class which mocks [BackendManager].
@@ -202,6 +240,15 @@ class MockBackendManager extends _i1.Mock implements _i6.BackendManager {
   MockBackendManager() {
     _i1.throwOnMissingStub(this);
   }
+
+  @override
+  _i5.Future<void> initBackend(_i3.ApiService? apiService) =>
+      (super.noSuchMethod(
+            Invocation.method(#initBackend, [apiService]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
 
   @override
   _i5.Future<int?> startBackend() =>
@@ -253,8 +300,6 @@ class MockSettingsService extends _i1.Mock implements _i7.SettingsService {
           )
           as _i5.Future<void>);
 
-
-
   @override
   _i5.Future<void> setRelativeGapLimit(double? value) =>
       (super.noSuchMethod(
@@ -283,18 +328,18 @@ class MockSettingsService extends _i1.Mock implements _i7.SettingsService {
           as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setOvertimeLimit(double? value) =>
+  _i5.Future<void> setVansCount(int? value) =>
       (super.noSuchMethod(
-            Invocation.method(#setOvertimeLimit, [value]),
+            Invocation.method(#setVansCount, [value]),
             returnValue: _i5.Future<void>.value(),
             returnValueForMissingStub: _i5.Future<void>.value(),
           )
           as _i5.Future<void>);
 
   @override
-  _i5.Future<void> setVansCount(int? value) =>
+  _i5.Future<void> setOvertimeLimit(double? value) =>
       (super.noSuchMethod(
-            Invocation.method(#setVansCount, [value]),
+            Invocation.method(#setOvertimeLimit, [value]),
             returnValue: _i5.Future<void>.value(),
             returnValueForMissingStub: _i5.Future<void>.value(),
           )

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/scenario_model.dart';
 import '../core/app_logger.dart';
@@ -27,13 +28,18 @@ class ScenarioService {
 
   Future<bool> saveScenario(ScenarioModel scenario) async {
     await _initDirectory();
+    final file = File('${_scenariosDirectory!.path}/${scenario.id}.json');
+    final tempFile = File('${file.path}.tmp');
     try {
-      final file = File('${_scenariosDirectory!.path}/${scenario.id}.json');
       final jsonString = jsonEncode(scenario.toMap());
-      await file.writeAsString(jsonString);
+      await tempFile.writeAsString(jsonString, flush: true);
+      final byteSize = utf8.encode(jsonString).length;
+      await tempFile.rename(file.path);
+      debugPrint('[SCENARIO_SERVICE] saveScenario: ${file.path}, bytes: $byteSize, rename: OK');
       AppLogger.info('SCENARIO_SERVICE', "Scenario salvato con successo: ${scenario.name} (${scenario.id})");
       return true;
     } catch (e) {
+      debugPrint('[SCENARIO_SERVICE] saveScenario failed for ${file.path}: $e');
       AppLogger.error('SCENARIO_SERVICE', "Errore durante il salvataggio dello scenario: $e");
       return false;
     }
@@ -45,7 +51,9 @@ class ScenarioService {
     try {
       final entities = _scenariosDirectory!.listSync();
       for (final entity in entities) {
-        if (entity is File && entity.path.endsWith('.json')) {
+        if (entity is File &&
+            entity.path.endsWith('.json') &&
+            !entity.path.endsWith('.tmp')) {
           try {
             final content = await entity.readAsString();
             final map = jsonDecode(content) as Map<String, dynamic>;

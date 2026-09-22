@@ -271,6 +271,10 @@ class _GanttChartState extends State<GanttChart> {
     final swapCompatibleIds = swapSource != null
         ? _computeCompatibleIds(swapSource, allTasks, config.hMax, config.overtimeLimit)
         : null;
+    final lockedTaskIds = allTasks
+        .where((t) => t.isFixed || t.preemptionLock)
+        .map((t) => t.id)
+        .toSet();
     return LayoutBuilder(
       builder: (context, constraints) {
         const dateColWidth = 100.0;
@@ -302,6 +306,7 @@ class _GanttChartState extends State<GanttChart> {
                 colorScheme: Theme.of(context).colorScheme,
                 swapSourceTaskId: swapSource?.id,
                 swapCompatibleIds: swapCompatibleIds,
+                lockedTaskIds: lockedTaskIds,
               ),
             ),
           ),
@@ -1309,6 +1314,17 @@ class _WipTaskCardState extends State<_WipTaskCard> {
                                 ),
                               ),
                               const SizedBox(width: 4),
+                              if (task.isFixed || task.preemptionLock) ...[
+                                Tooltip(
+                                  message: "Data fissata / Cantiere bloccato",
+                                  child: Icon(
+                                    Icons.lock_rounded,
+                                    size: 14,
+                                    color: colorScheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               Icon(
                                 Icons.warning_amber_rounded,
                                 size: 14,

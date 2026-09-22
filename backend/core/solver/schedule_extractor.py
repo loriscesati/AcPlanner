@@ -8,7 +8,8 @@ from core.solver.context import SolverContext
 from core.solver.debug_reporter import report_solver_summary, report_deep_solver_analysis
 from core.solver.validator import SolverValidator
 
-logger = logging.getLogger(__name__)
+from core.logger import get_logger
+logger = get_logger('EXTRACTOR')
 
 class ScheduleExtractor:
     def __init__(self, ctx: SolverContext):
@@ -19,6 +20,7 @@ class ScheduleExtractor:
 
         raw_schedule = []
         formatted = []
+        kpis = None
         completed_ids = []
         start_cal_vals = {}
         end_cal_vals = {}
@@ -152,6 +154,8 @@ class ScheduleExtractor:
 
         if has_solution:
             sol_status = "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE"
+            self.ctx.formatted_results = formatted
+            self.ctx.kpis = kpis
             res = {
                 "status": sol_status,
                 "schedule": raw_schedule,
@@ -166,6 +170,7 @@ class ScheduleExtractor:
                 "n_max": self.ctx.request.settings.N_max,
                 "techs_available": self._calculate_techs_available_per_day(),
                 "solver_result": solver_metrics,
+                "kpis": kpis,
             }
         elif status == cp_model.INFEASIBLE:
             res = {"status": "INFEASIBLE", "message": "Impossibile trovare una schedulazione ammissibile con i vincoli attuali."}
@@ -197,6 +202,14 @@ class ScheduleExtractor:
         res["raw_solver_status_name"] = raw_status_name
         res["model_validate"] = model_val
         res["solutions_found"] = sols_found
+
+        has_formatted = "formatted_results" in res and res["formatted_results"] is not None
+        has_kpis = "kpis" in res and res["kpis"] is not None
+        logger.debug(
+            f"[SCHEDULE-EXTRACTOR] Risultato process_esito: "
+            f"formatted_results={'presente' if has_formatted else 'assente'}, "
+            f"kpis={'presente' if has_kpis else 'assente'}"
+        )
 
         print(
             f"[SCHEDULE-EXTRACTOR-OUTPUT] out_status={res.get('status')} out_message='{res.get('message')}'",
@@ -400,6 +413,21 @@ class ScheduleExtractor:
                     logger.info(f"[AWAY-HARD] task={task.ID_Task} selected_window={window_str}")
                 else:
                     logger.info(f"[AWAY-HARD] task={task.ID_Task} selected_window=not_scheduled")
+
+        # Logging post-solve per deviazione preferred_start
+        for t_idx, task in enumerate(self.ctx.request.tasks):
+            pt = self.ctx.get_processed_task(task)
+            if not pt:
+                logger.warning(f"[DIAG] task={getattr(task, 'ID_Task', '?')} non profilato, saltato dal logging diagnostico")
+                continue
+            if pt and pt.preferred_cal_idx is not None:
+                is_comp = actual_completed[t_idx] if actual_completed is not None else solver.Value(self.ctx.is_completed[t_idx])
+                if is_comp and t_idx in self.ctx.start_cal_vars:
+                    start_val = int(solver.Value(self.ctx.start_cal_vars[t_idx]))
+                    dev = abs(start_val - pt.preferred_cal_idx)
+                    logger.debug(f"[PREFERRED-START] task={task.ID_Task} IsFixed={task.IsFixed} start={start_val} preferred={pt.preferred_cal_idx} dev={dev}")
+                else:
+                    logger.debug(f"[PREFERRED-START] task={task.ID_Task} IsFixed={task.IsFixed} not_completed preferred={pt.preferred_cal_idx}")
 
         # 1. Trova le assegnazioni giornaliere per ciascun task
         task_active_days = {}

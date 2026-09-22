@@ -76,7 +76,11 @@ def validate_manual_schedule(
         try:
             d_obj = datetime.datetime.strptime(dt_str, "%Y-%m-%d")
             is_weekend = d_obj.weekday() >= 5
-        except Exception: pass
+        except (ValueError, TypeError) as exc:
+            logger.warning(
+                f"[MANUAL-VALIDATOR] data non interpretabile task={', '.join(usage['tasks'])} "
+                f"valore={dt_str!r} ({exc}): vincolo non verificato"
+            )
 
         if is_closed:
             violations.append({
@@ -150,7 +154,11 @@ def validate_manual_schedule(
                             "available": f"{fixed_date_str} (dev max {max_dev})",
                             "message": f"Task {tid} avviato il {start_assigned}, violando la data fissa {fixed_date_str} (dev max {max_dev})."
                         })
-                except Exception: pass
+                except (ValueError, TypeError) as exc:
+                    logger.warning(
+                        f"[MANUAL-VALIDATOR] data non interpretabile task={tid} "
+                        f"valore=fixed={fixed_date_str!r}, assigned={start_assigned!r} ({exc}): vincolo non verificato"
+                    )
 
         if task.Due_Date:
             due_date_str = task.Due_Date.split('T')[0]

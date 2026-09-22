@@ -45,7 +45,11 @@ app = FastAPI(
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "timestamp": datetime.datetime.now().isoformat()}
+    return {
+        "status": "ok",
+        "project": settings.PROJECT_NAME,
+        "timestamp": datetime.datetime.now().isoformat()
+    }
 
 @app.get("/readiness")
 def readiness_check():
@@ -80,10 +84,6 @@ async def global_exception_handler(request, exc):
 # Sanity check per confermare l'Exception Handler attivo
 logger.info("[OK] Exception Handler Globale configurato e attivo.")
 
-@app.get("/health")
-def health_check():
-    """Verifica lo stato del server."""
-    return {"status": "ok", "project": settings.PROJECT_NAME}
 
 @app.get("/settings/schema")
 def get_settings_schema():
@@ -222,9 +222,14 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
         try:
             logger.info(f"Avvio background job {jid} per {len(req.tasks)} task")
             
-            def is_date_workable(date_obj, optimization_req):
+            modifiers_dict = {m.date: m for m in req.capacity_modifiers}
+            n_max_req = req.settings.N_max
+            workable_eval_count = 0
+
+            def is_date_workable(date_obj, optimization_req=None):
+                nonlocal workable_eval_count
+                workable_eval_count += 1
                 date_str = date_obj.strftime("%Y-%m-%d")
-                modifiers_dict = {m.date: m for m in optimization_req.capacity_modifiers}
                 mod = modifiers_dict.get(date_str)
                 if mod and mod.chiusura_aziendale:
                     return False
@@ -232,9 +237,8 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                     return mod.straordinario.num_tecnici > 0
                 if date_obj.weekday() >= 5:
                     return False
-                n_max = optimization_req.settings.N_max
                 techs_unavailable = (mod.tecnico_indisponibile if mod else 0) + (mod.demo if mod else 0)
-                return max(0, n_max - techs_unavailable) > 0
+                return max(0, n_max_req - techs_unavailable) > 0
             
             def report_progress(p):
                 job_manager.update_job(jid, progress=p, status=JobStatus.PROCESSING)
@@ -256,15 +260,20 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
             else:
                 raw_schedule = result["schedule"]
                 completed_ids = result.get("completed_task_ids", [])
-                formatted = align_schedule_to_matrix(
-                    raw_schedule, 
-                    completed_ids, 
-                    result["start_date"], 
-                    result["horizon_days"],
-                    tasks=result.get("tasks"),
-                    n_max=result.get("n_max", 10),
-                    techs_available=result.get("techs_available", [])
-                )
+                formatted = result.get("formatted_results")
+                if formatted is not None:
+                    logger.debug("[OPTIMIZATION] reused formatted_results")
+                else:
+                    logger.debug("[OPTIMIZATION] recomputed formatted_results")
+                    formatted = align_schedule_to_matrix(
+                        raw_schedule, 
+                        completed_ids, 
+                        result["start_date"], 
+                        result["horizon_days"],
+                        tasks=result.get("tasks"),
+                        n_max=result.get("n_max", 10),
+                        techs_available=result.get("techs_available", [])
+                    )
                 # Calcolo working_days_needed e working_days_planned per il payload di risposta
                 days_per_task = {}
                 for entry in raw_schedule:
@@ -341,7 +350,23 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                             print(f"[AWAY-ASSERT] task={tid} span={span_str} all_days_workable={str(all_days_workable).lower()}", flush=True)
                             print(f"[AWAY-ASSERT] task={tid} consecutive_ok={str(consecutive_ok).lower()}", flush=True)
                             
-                            assert consecutive_ok, f"ASSERT FALLITO: Cantiere trasferta {tid} violazione continuità su finestra {span_str}."
+                            if not consecutive_ok:
+                                workable_days_in_span = sum(1 for sd in span_dates if is_date_workable(sd, req))
+                                planned_days_count = len(dates_dt)
+                                logger.error(
+                                    f"[AWAY-TRANSFER-FAILURE] task={tid} span={span_str} "
+                                    f"workable_in_span={workable_days_in_span} planned_days={planned_days_count}"
+                                )
+                                raise BackendConsistencyError(
+                                    f"Cantiere trasferta {tid}: impossibile garantire la "
+                                    f"continuità sulla finestra {span_str}. Verificare chiusure "
+                                    f"aziendali e festività nell'intervallo."
+                                )
+
+                logger.debug(
+                    f"[is_date_workable] modifiers_dict_size={len(modifiers_dict)}, "
+                    f"evaluations={workable_eval_count}"
+                )
 
                 # Arricchiamo il raw_schedule per ScheduleEntry.fromMap nel frontend
                 for entry in raw_schedule:
@@ -514,17 +539,24 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                         vector.append(profile.tecnici_residuo)
                     task_sizes[t.ID_Task] = sum(vector)
 
+                # Precalcolo mapping date_str -> d_offset per evitare strptime ripetuti nel ciclo delle settimane
+                date_to_offset = {}
+                task_offsets_map = {}
+                for tid, t_days in days_per_task.items():
+                    offsets = []
+                    for date_str in t_days:
+                        if date_str not in date_to_offset:
+                            date_to_offset[date_str] = (datetime.datetime.strptime(date_str, "%Y-%m-%d") - start_dt).days
+                        offsets.append(date_to_offset[date_str])
+                    task_offsets_map[tid] = offsets
+
                 week_means = []
                 for wk, day_indices in sorted(weeks_homogeneity.items()):
+                    day_indices_set = set(day_indices)
                     active_tids_in_week = []
                     for tid in days_per_task:
-                        task_days = days_per_task[tid]
-                        task_offsets = []
-                        for date_str in task_days:
-                            curr_entry_date = datetime.datetime.strptime(date_str, "%Y-%m-%d")
-                            d_offset = (curr_entry_date - start_dt).days
-                            task_offsets.append(d_offset)
-                        if any(o in day_indices for o in task_offsets):
+                        task_offsets = task_offsets_map.get(tid, [])
+                        if any(o in day_indices_set for o in task_offsets):
                             active_tids_in_week.append(tid)
                     if active_tids_in_week:
                         m_size = sum(task_sizes[tid] for tid in active_tids_in_week) / len(active_tids_in_week)
@@ -547,16 +579,21 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 active_days_ratio = round(workable_days_worked / total_workable_days, 4) if total_workable_days > 0 else 0.0
 
                 # Calcola KPI sul backend
-                kpis = calculate_kpis_python(
-                    req.tasks,
-                    raw_schedule,
-                    req.settings.N_max,
-                    req.settings.N_vans,
-                    req.settings.H_max,
-                    req.capacity_modifiers,
-                    result["start_date"],
-                    result["horizon_days"]
-                )
+                kpis = result.get("kpis")
+                if kpis is not None:
+                    logger.debug("[OPTIMIZATION] reused kpis")
+                else:
+                    logger.debug("[OPTIMIZATION] recomputed kpis")
+                    kpis = calculate_kpis_python(
+                        req.tasks,
+                        raw_schedule,
+                        req.settings.N_max,
+                        req.settings.N_vans,
+                        req.settings.H_max,
+                        req.capacity_modifiers,
+                        result["start_date"],
+                        result["horizon_days"]
+                    )
 
                 # Calcola Griglia Gantt sul backend
                 gantt_grid = calculate_gantt_grid_python(
@@ -592,6 +629,9 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                     gantt_grid=gantt_grid
                 )
                 job_manager.jobs[jid]["solverDiagnostics"] = solver_diagnostics
+        except BackendConsistencyError as bce:
+            logger.error(f"[JOB-CONSISTENCY-ERROR] job={jid}: {bce.message}")
+            job_manager.update_job(jid, status=JobStatus.FAILED, error=bce.message)
         except Exception as e:
             logger.exception(f"CRITICAL: Fallimento totale del job {jid}")
             job_manager.update_job(jid, status=JobStatus.FAILED, error=f"Errore interno backend: {str(e)}")
@@ -741,6 +781,21 @@ async def recompute_planning(request: RecomputeRequest):
         logger.exception("Fallimento durante il ricalcolo sincrono")
         raise HTTPException(status_code=400, detail=f"Errore durante il ricalcolo: {str(e)}")
 
+TERMINAL_JOB_STATUSES = {
+    JobStatus.DONE,
+    JobStatus.FAILED,
+    JobStatus.OPTIMAL,
+    JobStatus.FEASIBLE,
+    JobStatus.INFEASIBLE,
+    JobStatus.MODEL_INVALID,
+    JobStatus.UNKNOWN,
+    "completed",
+    "success",
+    "TIMEOUT",
+    "done",
+    "failed",
+}
+
 @app.get("/status/{job_id}", response_model=JobStatusResponse, response_model_exclude_none=True)
 def get_job_status(job_id: str):
     """Polling endpoint per progresso e risultati con filtro exclude_none e controllo paginazione."""
@@ -749,16 +804,33 @@ def get_job_status(job_id: str):
         raise HTTPException(status_code=404, detail="Job non trovato")
     
     if isinstance(job, dict):
-        tasks = job.get("tasks")
-        if tasks:
-            sanitized_tasks, summary_only, pag_summary = sanitize_response_payload(tasks)
-            job = dict(job)
-            job["tasks"] = sanitized_tasks
-            job["include_summary_only"] = summary_only
-            job["pagination_summary"] = pag_summary
-            
-        response_obj = JobStatusResponse(**job)
-        return response_obj.model_dump(exclude_none=True)
+        status = job.get("status")
+        if status in TERMINAL_JOB_STATUSES:
+            tasks = job.get("tasks")
+            if tasks:
+                sanitized_tasks, summary_only, pag_summary = sanitize_response_payload(tasks)
+                job = dict(job)
+                job["tasks"] = sanitized_tasks
+                job["include_summary_only"] = summary_only
+                job["pagination_summary"] = pag_summary
+                
+            response_obj = JobStatusResponse(**job)
+        else:
+            light_payload = {
+                "job_id": job.get("job_id", job_id),
+                "status": status or JobStatus.PROCESSING,
+                "progress": job.get("progress", 0),
+            }
+            if job.get("gap") is not None:
+                light_payload["gap"] = job.get("gap")
+            if job.get("error") is not None:
+                light_payload["error"] = job.get("error")
+            response_obj = JobStatusResponse(**light_payload)
+
+        res_dict = response_obj.model_dump(exclude_none=True)
+        approx_size = len(response_obj.model_dump_json(exclude_none=True).encode("utf-8"))
+        logger.debug(f"[POLL_STATUS] job_id={job_id} status={response_obj.status} approx_size_bytes={approx_size}")
+        return res_dict
     return job
 
 @app.post("/optimize/stop/{job_id}")

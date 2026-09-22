@@ -13,12 +13,13 @@ echo [3/6] Build backend exe
 pyinstaller --clean ac_backend.spec
 if errorlevel 1 goto :error
 
-echo [4/6] Build Flutter Windows release
-call flutter build windows --release
+echo [4/6] Copy backend into Flutter assets
+if not exist "assets\bin" mkdir "assets\bin"
+copy /Y dist\ac_backend.exe assets\bin\ac_backend.exe
 if errorlevel 1 goto :error
 
-echo [5/6] Copy backend into Flutter assets
-copy /Y dist\ac_backend.exe build\windows\x64\runner\Release\data\flutter_assets\assets\bin\ac_backend.exe
+echo [5/6] Build Flutter Windows release
+call flutter build windows --release
 if errorlevel 1 goto :error
 
 echo [6/6] Build Inno Setup installer

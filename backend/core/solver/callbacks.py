@@ -76,11 +76,7 @@ class ProgressThread(threading.Thread):
         step_time = 0.5
         start_time = time.time()
 
-        while not self.stop_event.is_set():
-            time.sleep(step_time)
-            if self.stop_event.is_set():
-                break
-
+        while not self.stop_event.wait(timeout=step_time):
             elapsed = time.time() - start_time
             if elapsed >= self.duration:
                 break

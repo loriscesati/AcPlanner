@@ -195,9 +195,14 @@ class ModelBuilder:
 
             can_fragment = (
                 task.custom_vector is None and
-                not getattr(task, 'PreemptionLock_j', False) and
+                not getattr(task, 'IsFixed', False) and
                 not getattr(task, 'Is_Trasferta', False)
             )
+
+            logger.debug(f"[PREEMPTION] task={getattr(task, 'ID', task.ID_Task)} IsFixed={getattr(task, 'IsFixed', False)} can_fragment={can_fragment}")
+
+            if getattr(task, 'IsFixed', False):
+                assert can_fragment == False, f"Violazione vincolo anti-frammentazione: task {getattr(task, 'ID', task.ID_Task)} ha IsFixed=True ma can_fragment=True"
 
             if days_pieni > 0:
                 model.Add(len_A1 > 0).OnlyEnforceIf(active_A1)

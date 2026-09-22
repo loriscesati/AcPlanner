@@ -9,6 +9,8 @@ import '../core/app_logger.dart';
 import 'api_service.dart';
 
 class BackendManager {
+  static const int _maxStderrLines = 500;
+  bool _stderrBufferCappedLogged = false;
   Process? _process;
   Completer<int>? _portCompleter;
 
@@ -32,8 +34,12 @@ class BackendManager {
 
     _portCompleter = Completer<int>();
     _stderrBuffer.clear();
+    _stderrBufferCappedLogged = false;
     
     try {
+      // Pulizia difensiva pre-avvio: verifica e liberazione porta
+      await _ensurePortAvailable(AppConstants.backendPort);
+
       String execPath;
       String? workingDir;
       List<String> args = [];
@@ -161,6 +167,13 @@ class BackendManager {
         if (line.isNotEmpty) {
           AppLogger.warn('BACKEND', 'Backend Error: $line');
           _stderrBuffer.add(line);
+          if (_stderrBuffer.length > _maxStderrLines) {
+            if (!_stderrBufferCappedLogged) {
+              _stderrBufferCappedLogged = true;
+              debugPrint('[BACKEND_MANAGER] _stderrBuffer ha raggiunto la capienza massima ($_maxStderrLines righe), attivato ring buffer.');
+            }
+            _stderrBuffer.removeRange(0, _stderrBuffer.length - _maxStderrLines);
+          }
         }
       });
 
@@ -206,6 +219,9 @@ class BackendManager {
     } catch (e) {
       AppLogger.error('BACKEND', 'Eccezione durante l\'avvio del backend: $e');
       _process = null;
+      if (!(_portCompleter?.isCompleted ?? true)) {
+        _portCompleter!.completeError(e);
+      }
       rethrow;
     }
   }
@@ -260,6 +276,69 @@ class BackendManager {
       }
     } catch (e) {
       AppLogger.error('BACKEND', "Errore durante la pulizia dei processi: $e");
+    }
+  }
+
+  Future<bool> _isPortOccupied(int port) async {
+    if (!Platform.isWindows) return false;
+    try {
+      final result = await Process.run('netstat', ['-ano']);
+      final lines = result.stdout.toString().split('\n');
+      final portPattern = ':$port ';
+      for (var line in lines) {
+        if (line.contains(portPattern) && line.contains('LISTENING')) {
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint('[PORT_CHECK] Errore verifica netstat porta $port: $e');
+    }
+    return false;
+  }
+
+  Future<void> _ensurePortAvailable(int port) async {
+    if (!Platform.isWindows) return;
+
+    final initialOccupied = await _isPortOccupied(port);
+    if (!initialOccupied) {
+      debugPrint(
+        '[PORT_CHECK] porta=$port check=LIBERA taskkill=NON_ESEGUITO attesa=0.0s',
+      );
+      return;
+    }
+
+    String taskkillOutcome = 'FALLITO';
+    try {
+      final killResult =
+          await Process.run('taskkill', ['/F', '/T', '/IM', 'ac_backend.exe']);
+      taskkillOutcome = (killResult.exitCode == 0)
+          ? 'SUCCESSO'
+          : 'EXIT_${killResult.exitCode}';
+    } catch (e) {
+      taskkillOutcome = 'ECCEZIONE_$e';
+    }
+
+    final stopwatch = Stopwatch()..start();
+    bool stillOccupied = true;
+    while (stopwatch.elapsedMilliseconds < 3000) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      if (!await _isPortOccupied(port)) {
+        stillOccupied = false;
+        break;
+      }
+    }
+
+    final double secondsWaited = stopwatch.elapsedMilliseconds / 1000.0;
+    debugPrint(
+      '[PORT_CHECK] porta=$port check=OCCUPATA taskkill=$taskkillOutcome attesa=${secondsWaited.toStringAsFixed(1)}s esito_finale=${stillOccupied ? "BLOCCATA" : "LIBERATA"}',
+    );
+
+    if (stillOccupied) {
+      throw BackendException(
+        code: 'ERR_PORT_OCCUPIED',
+        message:
+            "Impossibile avviare il motore di calcolo: la porta locale è occupata da un processo precedente. Chiudere AcPlanner dal Task Manager (ac_backend.exe) e riavviare.",
+      );
     }
   }
 }

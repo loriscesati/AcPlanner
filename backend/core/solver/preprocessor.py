@@ -91,7 +91,8 @@ class Preprocessor:
                 days_pieni = int(task.W_j // (n_max_local_j * h_max))
                 ore_residue = task.W_j % (n_max_local_j * h_max)
                 
-                if ore_residue > 1e-5:
+                EPSILON_ORE = 0.01   # 36 secondi: sotto questa soglia il residuo è rumore float
+                if ore_residue > EPSILON_ORE:
                     has_residuo = True
                     calculated_tecnici = int(math.ceil(ore_residue / h_max))
                     if n_max_local_j >= 4:
@@ -100,9 +101,22 @@ class Preprocessor:
                         tecnici_residuo = n_max_local_j
                     days_residuo = 1
                 else:
+                    if ore_residue > 0:
+                        logger.info(
+                            f"[PREPROCESS] task={task.ID_Task} W_j={task.W_j} "
+                            f"ore_residue={ore_residue:.6f}: residuo sotto epsilon ({EPSILON_ORE}h), assorbito"
+                        )
                     has_residuo = False
                     tecnici_residuo = 0
                     days_residuo = 0
+
+                # Sanity check: le ore coperte (giorni pieni + residuo se presente) non devono regredire sotto la soglia di completamento 0.99 * W_j
+                if task.W_j > 0:
+                    ore_coperte = (days_pieni * n_max_local_j * h_max) + (tecnici_residuo * h_max * days_residuo)
+                    assert ore_coperte >= 0.99 * task.W_j, (
+                        f"Sanity check ore coperte fallito per task {task.ID_Task}: "
+                        f"ore_coperte={ore_coperte} < 0.99 * W_j={0.99 * task.W_j}"
+                    )
                 
             profiles[task.ID_Task] = TaskWorkProfileV2(
                 days_pieni=days_pieni,
@@ -126,9 +140,17 @@ class Preprocessor:
             
         self.ctx.task_profiles_v2 = profiles
 
+        total_in = len(self.ctx.request.tasks)
+        profiled_count = sum(1 for t in self.ctx.request.tasks if t.W_j > 0)
+        logger.info(f"[PREPROCESSOR-COUNT] task_in={total_in} task_profilati={profiled_count}")
+
         for task in self.ctx.request.tasks:
+            task_id = getattr(task, 'ID', task.ID_Task)
+            if task.W_j <= 0:
+                logger.warning(f"[PREPROCESSOR] task={task_id} W_j<=0, profilo ignorato")
+
             profile = profiles[task.ID_Task]
-            if profile.days_pieni == 0:
+            if task.W_j > 0 and profile.days_pieni == 0:
                 assert profile.has_residuo == True, (
                     f"Task {task.ID_Task} ha days_pieni=0 "
                     f"ma has_residuo=False: impossibile pianificare"
@@ -476,11 +498,16 @@ class Preprocessor:
         for task in self.ctx.request.tasks:
             if task.StartDate_User_j and not task.IsFixed:
                 try:
-                    start_dt = datetime.datetime.fromisoformat(task.StartDate_User_j.split('T')[0])
+                    start_dt = datetime.datetime.fromisoformat(
+                        task.StartDate_User_j.split('T')[0])
                     if start_dt < tf_dt:
                         task.IsFixed = True
                         logger.debug(f"Task {task.ID_Task} fissato automaticamente (pre-fence)")
-                except: pass
+                except (ValueError, AttributeError) as exc:
+                    logger.warning(
+                        f"[PREFENCE] task={task.ID_Task} StartDate_User_j="
+                        f"{task.StartDate_User_j!r} non interpretabile ({exc}): "
+                        f"task NON congelato nel pre-fence")
 
             fixed_day = self._get_fixed_day_offset(task)
             if fixed_day is not None and fixed_day < self.ctx.fence_day_index:
@@ -542,6 +569,16 @@ class Preprocessor:
                 pt.preferred_cal_idx = None
                 pt.fixed_cal_idx = None
                 pt.fixed_work_idx = None
+                if task.IsFixed:
+                    logger.warning(
+                        f"[FIXED-START-PRECHECK] task={task.ID_Task} StartDate_User_j={task.StartDate_User_j} "
+                        f"cal_idx=None horizon_days={self.ctx.horizon_days}"
+                    )
+                    if not hasattr(self.ctx, 'precheck_errors'):
+                        self.ctx.precheck_errors = []
+                    self.ctx.precheck_errors.append(
+                        f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task} data fissa fuori orizzonte o assente."
+                    )
                 logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                 continue
 
@@ -552,6 +589,16 @@ class Preprocessor:
                 # 1. Caso fuori orizzonte
                 if cal_idx < 0 or cal_idx >= self.ctx.horizon_days:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=OUT_OF_HORIZON status=ERROR")
+                    if task.IsFixed:
+                        logger.warning(
+                            f"[FIXED-START-PRECHECK] task={task.ID_Task} StartDate_User_j={task.StartDate_User_j} "
+                            f"cal_idx={cal_idx} horizon_days={self.ctx.horizon_days}"
+                        )
+                        if not hasattr(self.ctx, 'precheck_errors'):
+                            self.ctx.precheck_errors = []
+                        self.ctx.precheck_errors.append(
+                            f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task} data fissa fuori orizzonte o assente."
+                        )
                     task.StartDate_User_j = "1970-01-01"
                     logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue
@@ -559,6 +606,16 @@ class Preprocessor:
                 # 2. Caso bloccato da time fence
                 if cal_idx < self.ctx.fence_day_index:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=TIME_FENCE_BLOCKED status=ERROR")
+                    if task.IsFixed:
+                        logger.warning(
+                            f"[FIXED-START-PRECHECK] task={task.ID_Task} StartDate_User_j={task.StartDate_User_j} "
+                            f"cal_idx={cal_idx} horizon_days={self.ctx.horizon_days}"
+                        )
+                        if not hasattr(self.ctx, 'precheck_errors'):
+                            self.ctx.precheck_errors = []
+                        self.ctx.precheck_errors.append(
+                            f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task} data fissa bloccata da time fence."
+                        )
                     task.StartDate_User_j = "1970-01-01"
                     logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue
@@ -570,6 +627,16 @@ class Preprocessor:
                 workable_in_window = [d for d in self.ctx.workable_days if min_start <= d <= max_start]
                 if not workable_in_window:
                     logger.error(f"[FIXED-START-VALIDATION] task={task.ID_Task} reason=NO_WORKABLE_DAY_IN_WINDOW status=ERROR")
+                    if task.IsFixed:
+                        logger.warning(
+                            f"[FIXED-START-PRECHECK] task={task.ID_Task} StartDate_User_j={task.StartDate_User_j} "
+                            f"cal_idx={cal_idx} horizon_days={self.ctx.horizon_days}"
+                        )
+                        if not hasattr(self.ctx, 'precheck_errors'):
+                            self.ctx.precheck_errors = []
+                        self.ctx.precheck_errors.append(
+                            f"PRECHECK_INVALID [fixed_start]: Task {task.ID_Task} data fissa priva di giorni lavorabili nella finestra."
+                        )
                     task.StartDate_User_j = "1970-01-01"
                     logger.info(f"[MODEL-BUILD-PHASE] EXIT phase=calendar_mapping task={task.ID_Task}")
                     continue

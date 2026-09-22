@@ -137,6 +137,33 @@ class DetailsPanel extends StatelessWidget {
                   style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 0.5),
                 ),
               ),
+              if (task.isFixed || task.preemptionLock) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primaryContainer.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: colorScheme.primary.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.lock_rounded, size: 12, color: colorScheme.primary),
+                      const SizedBox(width: 4),
+                      Text(
+                        task.isFixed ? "DATA FISSA" : "BLOCCATO",
+                        style: TextStyle(
+                          color: colorScheme.primary,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const Spacer(),
               if (context.watch<DataState>().isTaskModified(task.id))
                 IconButton(
@@ -158,9 +185,27 @@ class DetailsPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Text(
-            task.id,
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  task.id,
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+                ),
+              ),
+              if (task.isFixed || task.preemptionLock)
+                Tooltip(
+                  message: task.isFixed ? "Data fissa impostata" : "Cantiere bloccato",
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primaryContainer.withValues(alpha: 0.3),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.lock_rounded, size: 16, color: colorScheme.primary),
+                  ),
+                ),
+            ],
           ),
         ],
       ),

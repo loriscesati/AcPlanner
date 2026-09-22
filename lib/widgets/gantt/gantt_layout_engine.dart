@@ -1,6 +1,6 @@
+import 'package:flutter/foundation.dart';
 import '../../models/planner_models.dart';
 import '../../core/date_utils.dart';
-import 'package:collection/collection.dart';
 
 /// Modello per le assenze iniettate dal frontend.
 class AbsenceCell {
@@ -133,9 +133,16 @@ class GanttLayoutEngine {
       return GanttLayoutResult(days: [], totalCols: nMax);
     }
 
+    final stopwatch = Stopwatch()..start();
+    final taskMap = {for (final t in tasks) t.id: t};
+
     final Map<DateTime, List<ScheduleEntry>> entriesByDate = {};
     for (var entry in schedule) {
-      final normalizedDate = DateTime(entry.date.year, entry.date.month, entry.date.day);
+      final normalizedDate = DateTime(
+        entry.date.year,
+        entry.date.month,
+        entry.date.day,
+      );
       entriesByDate.putIfAbsent(normalizedDate, () => []).add(entry);
     }
 
@@ -160,7 +167,7 @@ class GanttLayoutEngine {
       final entries = entriesByDate[date] ?? [];
       final int limit = nMax;
       final List<Map<String, dynamic>?> slots = List.filled(limit, null);
-      
+
       final Map<String, List<ScheduleEntry>> entriesByTask = {};
       for (var entry in entries) {
         entriesByTask.putIfAbsent(entry.taskId, () => []).add(entry);
@@ -177,12 +184,15 @@ class GanttLayoutEngine {
         if (mappaCorsieIeri.containsKey(tid)) {
           final indicesIeri = mappaCorsieIeri[tid]!;
           for (final index in indicesIeri) {
-            if (index < limit && slots[index] == null && taskFabbisogno[tid]! > 0) {
+            if (index < limit &&
+                slots[index] == null &&
+                taskFabbisogno[tid]! > 0) {
               final entry = list.removeAt(0);
-              final task = tasks.firstWhereOrNull((t) => t.id == tid);
+              final task = taskMap[tid];
               final progressReal = task?.progressReal ?? entry.progressReal;
-              final isCompletedReal = task?.isCompletedReal ?? entry.isCompletedReal;
-              
+              final isCompletedReal =
+                  task?.isCompletedReal ?? entry.isCompletedReal;
+
               slots[index] = {
                 'task_id': tid,
                 'hours': entry.hours,
@@ -215,9 +225,10 @@ class GanttLayoutEngine {
           }
 
           final entry = list.removeAt(0);
-          final task = tasks.firstWhereOrNull((t) => t.id == tid);
+          final task = taskMap[tid];
           final progressReal = task?.progressReal ?? entry.progressReal;
-          final isCompletedReal = task?.isCompletedReal ?? entry.isCompletedReal;
+          final isCompletedReal =
+              task?.isCompletedReal ?? entry.isCompletedReal;
 
           slots[assignedSlot] = {
             'task_id': tid,
@@ -247,7 +258,14 @@ class GanttLayoutEngine {
       absencesByDay: absencesByDay,
     );
 
-    return GanttLayoutEngine().compute(inputModel);
+    final result = GanttLayoutEngine().compute(inputModel);
+    stopwatch.stop();
+    if (kDebugMode) {
+      debugPrint(
+        '[GANTT_LAYOUT] buildFromRawSchedule elapsed=${stopwatch.elapsedMicroseconds}us',
+      );
+    }
+    return result;
   }
 
   static Map<DateTime, List<AbsenceCell>> buildAbsencesMap(
@@ -258,24 +276,34 @@ class GanttLayoutEngine {
     modifiers.forEach((date, mod) {
       final normalizedDate = DateTime(date.year, date.month, date.day);
       final List<AbsenceCell> dayAbsences = [];
-      
+
       if (mod.chiusuraAziendale) {
         for (int i = 0; i < nMax; i++) {
-          dayAbsences.add(AbsenceCell(
-            techId: "All",
-            type: GanttCellType.companyClose,
-            label: "Chiusura",
-          ));
+          dayAbsences.add(
+            AbsenceCell(
+              techId: "All",
+              type: GanttCellType.companyClose,
+              label: "Chiusura",
+            ),
+          );
         }
       } else {
         for (int i = 0; i < mod.tecnicoIndisponibile; i++) {
-          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.absence, label: "Assente"));
+          dayAbsences.add(
+            AbsenceCell(
+              techId: "All",
+              type: GanttCellType.absence,
+              label: "Assente",
+            ),
+          );
         }
         for (int i = 0; i < mod.demo; i++) {
-          dayAbsences.add(AbsenceCell(techId: "All", type: GanttCellType.demo, label: "Demo"));
+          dayAbsences.add(
+            AbsenceCell(techId: "All", type: GanttCellType.demo, label: "Demo"),
+          );
         }
       }
-      
+
       if (dayAbsences.isNotEmpty) {
         absencesByDay[normalizedDate] = dayAbsences;
       }
@@ -369,7 +397,11 @@ class GanttLayoutEngine {
       }
     }
 
-    return GanttLayoutResult(days: days, totalCols: maxCols, taskEndCoordinates: taskEndCoords);
+    return GanttLayoutResult(
+      days: days,
+      totalCols: maxCols,
+      taskEndCoordinates: taskEndCoords,
+    );
   }
 
   /// Trasforma i formatted_results del backend in un layout strutturato per il Gantt TableView.
@@ -466,6 +498,23 @@ class GanttLayoutEngine {
       days.add(GanttDayLayout(date: date, cells: cells));
     }
 
+    // Pre-calcolo workableDays: evita di richiamare isWorkableDay(days[nr]) ripetutamente nel while
+    final List<bool> workableDays = List<bool>.generate(
+      days.length,
+      (idx) => isWorkableDay(days[idx]),
+      growable: false,
+    );
+
+    // Pre-calcolo taskDayPresence: per ogni taskId l'insieme degli indici di giorno in cui compare una cella di tipo task
+    final Map<String, Set<int>> taskDayPresence = {};
+    for (int r = 0; r < days.length; r++) {
+      for (final cell in days[r].cells) {
+        if (cell.taskId != null && cell.type == GanttCellType.task) {
+          taskDayPresence.putIfAbsent(cell.taskId!, () => <int>{}).add(r);
+        }
+      }
+    }
+
     // Calcolo delle adiacenze (hasTop, hasBottom, hasLeft, hasRight) per ogni cella rispetto allo stesso taskId
     for (int r = 0; r < days.length; r++) {
       final currentDay = days[r];
@@ -513,23 +562,16 @@ class GanttLayoutEngine {
         bool pauseAfter = false;
         if (!hasBottom) {
           int nr = r + 1;
-          while (nr < days.length && !isWorkableDay(days[nr])) {
+          while (nr < days.length && !workableDays[nr]) {
             nr++;
           }
           if (nr < days.length) {
-            final hasTaskOnNextWorkable = days[nr].cells.any(
-              (c) => c.taskId == tid && c.type == GanttCellType.task,
-            );
+            final presence = taskDayPresence[tid];
+            final hasTaskOnNextWorkable =
+                presence != null && presence.contains(nr);
             if (!hasTaskOnNextWorkable) {
-              bool appearsLater = false;
-              for (int fr = nr + 1; fr < days.length; fr++) {
-                if (days[fr].cells.any(
-                  (c) => c.taskId == tid && c.type == GanttCellType.task,
-                )) {
-                  appearsLater = true;
-                  break;
-                }
-              }
+              final appearsLater =
+                  presence != null && presence.any((dayIdx) => dayIdx > nr);
               if (appearsLater) {
                 pauseAfter = true;
               }
@@ -540,23 +582,16 @@ class GanttLayoutEngine {
         bool resumeBefore = false;
         if (!hasTop) {
           int pr = r - 1;
-          while (pr >= 0 && !isWorkableDay(days[pr])) {
+          while (pr >= 0 && !workableDays[pr]) {
             pr--;
           }
           if (pr >= 0) {
-            final hasTaskOnPrevWorkable = days[pr].cells.any(
-              (c) => c.taskId == tid && c.type == GanttCellType.task,
-            );
+            final presence = taskDayPresence[tid];
+            final hasTaskOnPrevWorkable =
+                presence != null && presence.contains(pr);
             if (!hasTaskOnPrevWorkable) {
-              bool appearedEarlier = false;
-              for (int tr = 0; tr < pr; tr++) {
-                if (days[tr].cells.any(
-                  (c) => c.taskId == tid && c.type == GanttCellType.task,
-                )) {
-                  appearedEarlier = true;
-                  break;
-                }
-              }
+              final appearedEarlier =
+                  presence != null && presence.any((dayIdx) => dayIdx < pr);
               if (appearedEarlier) {
                 resumeBefore = true;
               }

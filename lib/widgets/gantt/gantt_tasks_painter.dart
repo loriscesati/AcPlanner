@@ -1,10 +1,12 @@
 // ignore_for_file: deprecated_member_use
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'gantt_layout_engine.dart';
 import '../../models/planner_models.dart';
 import '../../core/date_utils.dart';
 import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 class GanttTasksPainter extends CustomPainter {
   final GanttLayoutResult layout;
@@ -40,6 +42,7 @@ class GanttTasksPainter extends CustomPainter {
     required this.colorScheme,
     this.swapSourceTaskId,
     this.swapCompatibleIds,
+    this.lockedTaskIds = const {},
   });
 
   /// ID del task selezionato come source dello swap (null = swap mode disattiva).
@@ -47,6 +50,9 @@ class GanttTasksPainter extends CustomPainter {
 
   /// Set di task ID compatibili con la source (stesso custom_vector).
   final Set<String>? swapCompatibleIds;
+
+  /// Set di task ID con data fissa o bloccati.
+  final Set<String> lockedTaskIds;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -249,6 +255,9 @@ class GanttTasksPainter extends CustomPainter {
           canvas.drawRRect(rrect, _strokePaint);
         }
 
+        final bool isLocked = lockedTaskIds.contains(tid) ||
+            lockedTaskIds.contains(tid.normalizedTaskId);
+
         // --- 5. DISEGNO TESTO ---
         if (!cell.hasTop && !cell.hasLeft) {
           final double textAlpha;
@@ -268,7 +277,10 @@ class GanttTasksPainter extends CustomPainter {
             text: tid.formattedTaskId,
             style: textStyle,
           );
-          _textPainter.layout(maxWidth: rect.width - 12);
+          final double rightPadding = isLocked ? 28.0 : 12.0;
+          _textPainter.layout(
+            maxWidth: math.max(10.0, rect.width - rightPadding),
+          );
           final double textTop =
               rect.top + (rect.height - _textPainter.height) / 2;
           _textPainter.paint(canvas, Offset(rect.left + 8, textTop));
@@ -280,9 +292,10 @@ class GanttTasksPainter extends CustomPainter {
             endCoord != null &&
             endCoord.$1 == r &&
             endCoord.$2 == cell.colIndex;
+        final bool hasCompletionBadge = isAbsoluteEnd &&
+            (cell.isCompletedReal == true || cell.progress >= 0.99);
 
-        if (isAbsoluteEnd &&
-            (cell.isCompletedReal == true || cell.progress >= 0.99)) {
+        if (hasCompletionBadge) {
           final double badgeSize = 20.0;
           final double centerX = rect.right - 14.0;
           final double centerY = rect.top + rect.height / 2;
@@ -310,6 +323,80 @@ class GanttTasksPainter extends CustomPainter {
             ..lineTo(centerX + 4.5, centerY - 2.5);
           canvas.drawPath(checkPath, bCheck);
         }
+
+        // --- 7. DISEGNO LUCCHETTO (In alto a destra per cantieri a data fissa o bloccati) ---
+        if (isLocked && !cell.hasTop && !cell.hasRight) {
+          final double lockCenterX;
+          final double lockCenterY;
+          if (hasCompletionBadge) {
+            // Se c'è già il badge verde sulla stessa cella, affianchiamo il lucchetto a sinistra
+            lockCenterX = rect.right - 34.0;
+            lockCenterY = rect.top + rect.height / 2;
+          } else {
+            // Posizionato in alto a destra del cantiere
+            lockCenterX = rect.right - 12.0;
+            lockCenterY = rect.top + 12.0;
+          }
+
+          final double lockAlpha;
+          if (isSwapMode) {
+            final bool isSource = tid == swapSourceTaskId;
+            final bool isCompatible = swapCompatibleIds?.contains(tid) ?? false;
+            lockAlpha = (isSource || isCompatible) ? 1.0 : 0.2;
+          } else {
+            lockAlpha = (!isAnyTaskSelected || isThisTaskSelected) ? 1.0 : 0.4;
+          }
+
+          // Sfondo circolare scuro semitrasparente per massimo contrasto
+          final Paint lockBg = Paint()
+            ..color = const Color(0xFF0F172A).withValues(alpha: 0.65 * lockAlpha)
+            ..style = PaintingStyle.fill;
+          final Paint lockBorder = Paint()
+            ..color = Colors.white.withValues(alpha: 0.7 * lockAlpha)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0;
+
+          canvas.drawCircle(Offset(lockCenterX, lockCenterY), 8.0, lockBg);
+          canvas.drawCircle(Offset(lockCenterX, lockCenterY), 8.0, lockBorder);
+
+          // Arco del lucchetto (shackle)
+          final Paint shacklePaint = Paint()
+            ..color = Colors.white.withValues(alpha: lockAlpha)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4
+            ..strokeCap = StrokeCap.round;
+
+          final Path shacklePath = Path()
+            ..moveTo(lockCenterX - 2.2, lockCenterY - 0.5)
+            ..lineTo(lockCenterX - 2.2, lockCenterY - 2.8)
+            ..arcToPoint(
+              Offset(lockCenterX + 2.2, lockCenterY - 2.8),
+              radius: const Radius.circular(2.2),
+            )
+            ..lineTo(lockCenterX + 2.2, lockCenterY - 0.5);
+          canvas.drawPath(shacklePath, shacklePaint);
+
+          // Corpo del lucchetto (body)
+          final Paint bodyPaint = Paint()
+            ..color = Colors.white.withValues(alpha: lockAlpha)
+            ..style = PaintingStyle.fill;
+
+          final RRect bodyRRect = RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(lockCenterX, lockCenterY + 2.2),
+              width: 7.5,
+              height: 5.5,
+            ),
+            const Radius.circular(1.2),
+          );
+          canvas.drawRRect(bodyRRect, bodyPaint);
+
+          // Foro toppa (keyhole)
+          final Paint keyholePaint = Paint()
+            ..color = const Color(0xFF0F172A).withValues(alpha: lockAlpha)
+            ..style = PaintingStyle.fill;
+          canvas.drawCircle(Offset(lockCenterX, lockCenterY + 2.2), 0.8, keyholePaint);
+        }
       }
     }
   }
@@ -320,6 +407,7 @@ class GanttTasksPainter extends CustomPainter {
         oldDelegate.selectedTaskId != selectedTaskId ||
         oldDelegate.swapSourceTaskId != swapSourceTaskId ||
         oldDelegate.swapCompatibleIds != swapCompatibleIds ||
-        oldDelegate.selectedCells != selectedCells;
+        oldDelegate.selectedCells != selectedCells ||
+        !setEquals(oldDelegate.lockedTaskIds, lockedTaskIds);
   }
 }

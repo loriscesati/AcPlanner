@@ -4,6 +4,7 @@ import '../../models/planner_models.dart';
 import '../../state/data_state.dart';
 import '../../state/app_config_state.dart';
 import '../../theme.dart';
+import '../shared/dialog_frame.dart';
 
 class ConstraintsSection extends StatelessWidget {
   final TaskModel task;
@@ -173,6 +174,31 @@ class ConstraintsSection extends StatelessWidget {
               );
               if (!context.mounted) return;
               if (picked != null) {
+                if (task.isTrasferta ?? false) {
+                  final int durationDays = task.calculateRequiredWorkforceVector(hMax: config.hMax).length;
+                  final int availableDays = picked.weekday >= 6 ? 0 : 6 - picked.weekday;
+                  if (durationDays > availableDays) {
+                    final int remaining = durationDays - availableDays;
+                    final formattedStr = "${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}";
+                    AppDialog.show(
+                      context: context,
+                      child: BaseDialogFrame(
+                        width: 450,
+                        onClose: () => Navigator.pop(context),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text("Azione non consentita", style: TextStyle(color: Colors.red, fontSize: 18, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 16),
+                            Text("Il cantiere ${task.id} non può iniziare il $formattedStr, in quanto essendo in trasferta e durando $durationDays giorni lavorativi sforerebbe. Rimarrebbero quindi $remaining giorni lavorativi fuori dalla trasferta.", style: const TextStyle(fontSize: 14, height: 1.4)),
+                          ],
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                }
                 dataState.updateTaskProperty(task.id, (t) => t.copyWith(startDateUserJ: picked.toIso8601String().split('T')[0]));
               }
             },

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import '../core/failure.dart';
 import '../core/app_logger.dart';
 import 'api_service.dart';
@@ -43,6 +44,7 @@ class JobPollingService {
     int consecutiveUnchanged = 0;
     bool isFirstTick = true;
     final stopwatch = Stopwatch()..start();
+    int retryCount = 0;
 
     while (isOptimizing()) {
       if (stopwatch.elapsed.inSeconds > 300) {
@@ -89,6 +91,12 @@ class JobPollingService {
       }
 
       if (statusResult.isError) {
+        retryCount++;
+        if (retryCount < 3) {
+          debugPrint('[POLL_RETRY] jobId=$jobId retryCount=$retryCount delay=500ms');
+          await Future.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
         AppLogger.warn('SOLVER', '[POLL_FAULT] Errore di connessione backend durante il polling: ${statusResult.failure!.message}');
         yield JobPollEvent(
           type: JobPollEventType.error,
@@ -97,6 +105,7 @@ class JobPollingService {
         );
         return;
       }
+      retryCount = 0;
 
       final data = statusResult.value!;
       final status = data['status'];

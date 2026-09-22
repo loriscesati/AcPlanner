@@ -136,6 +136,9 @@ class ObjectiveBuilder:
         # 1. COMPLETION_BONUS & DELAY
         # ─────────────────────────────────────────────
         h_max = self.ctx.request.settings.H_max
+        if not hasattr(self.ctx, 'w_starts'):
+            self.ctx.w_starts = self.ctx.start_cal_vars
+
         for t_idx, task in enumerate(self.ctx.request.tasks):
             is_completed = self.ctx.is_completed[t_idx]
 
@@ -198,6 +201,20 @@ class ObjectiveBuilder:
                 
                 terms.append(delay_var * applied_weight)
                 self.ctx.objective_terms["obj_delay"].append(delay_var * applied_weight)
+
+            # --- Preferred Start Penalty ---
+            if not task.IsFixed and pt.preferred_cal_idx is not None:
+                pref_dev = self.ctx.model.NewIntVar(0, self.ctx.horizon_days, f'pref_dev_{t_idx}')
+                self.ctx.model.AddAbsEquality(pref_dev, self.ctx.w_starts[t_idx] - pt.preferred_cal_idx)
+                raw_delay_weight = self._get_setting_val(
+                    s, 'weight_delay_penalty', SOLVER_SETTINGS_REGISTRY['weight_delay_penalty']['default']
+                )
+                pref_weight = abs(self.scale_weight(raw_delay_weight))
+                if pref_weight == 0:
+                    pref_weight = abs(self.weights.get("WEIGHT_DELAY_PENALTY", 1))
+                pen = pref_weight * pref_dev
+                terms.append(-pen)
+                self.ctx.objective_terms["obj_preferred_start"].append(-pen)
 
             # --- Perfect Fit Bonus ---
             if self.weights["PERFECT_FIT_BONUS"] > 0:
@@ -442,4 +459,13 @@ class ObjectiveBuilder:
         self.ctx.original_objective = -cp_model.LinearExpr.Sum(terms)
         self.ctx.model.Minimize(self.ctx.original_objective + cp_model.LinearExpr.Sum([self.ctx.w_end_vars[t] * 10 for t in range(len(self.ctx.request.tasks))]))
         logger.info("[OBJECTIVE] Obiettivo impostato.")
+
+        # Sanity Check: coerenza termine obj_preferred_start
+        expected_pref_count = sum(
+            1 for task in self.ctx.request.tasks
+            if not task.IsFixed and self.ctx.get_processed_task(task).preferred_cal_idx is not None
+        )
+        assert len(self.ctx.objective_terms["obj_preferred_start"]) == expected_pref_count, (
+            f"[SANITY-CHECK] len(obj_preferred_start)={len(self.ctx.objective_terms['obj_preferred_start'])} != expected={expected_pref_count}"
+        )
 

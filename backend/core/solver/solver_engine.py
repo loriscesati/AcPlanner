@@ -32,6 +32,8 @@ print(
     flush=True,
 )
 
+MAX_MODEL_COMBINATIONS = 200_000   # task attivi × giorni lavorabili
+
 class PlanningSolver:
     """Orchestratore dell'ottimizzazione."""
 
@@ -64,6 +66,25 @@ class PlanningSolver:
         Evita che dati di input non validi o non mappati giungano al builder sollevando TypeError (int + None).
         """
         errors = []
+
+        # Controllo dimensionale preventivo del modello
+        tasks_attive = [t for t in self.ctx.request.tasks if t.W_j > 0]
+        giorni_lavorabili = self.ctx.workable_days
+        estimated = len(tasks_attive) * len(giorni_lavorabili)
+
+        logger.info(
+            f"[PRE-BUILDER] Dimension check: active_tasks={len(tasks_attive)} "
+            f"workable_days={len(giorni_lavorabili)} estimated_combinations={estimated} "
+            f"limit={MAX_MODEL_COMBINATIONS}"
+        )
+
+        if estimated > MAX_MODEL_COMBINATIONS:
+            errors.append(
+                f"PRECHECK_INVALID [model_size]: modello troppo grande "
+                f"({estimated} combinazioni cantiere-giorno, limite "
+                f"{MAX_MODEL_COMBINATIONS}). Ridurre l'orizzonte o il numero "
+                f"di cantieri."
+            )
         for task in self.ctx.request.tasks:
             pt = self.ctx.get_processed_task(task)
             if pt is None:
@@ -74,7 +95,9 @@ class PlanningSolver:
             profile = self.ctx.task_profiles_v2.get(task.ID_Task)
             duration = (profile.days_pieni if profile else 0) + (1 if (profile and profile.has_residuo) else 0)
             
-            if duration <= 0:
+            if task.W_j <= 0:
+                logger.info(f"[PRE-BUILDER] task_id={task.ID_Task} W_j={task.W_j} skip: zero hours, nessun intervallo CP-SAT generato")
+            elif task.W_j > 0 and duration <= 0:
                 logger.error(
                     f"[PRE-BUILDER-INVALID] task_id={task.ID_Task} reason=DURATION_ZERO "
                     f"fixed_date={task.StartDate_User_j} preferred_date={task.StartDate_User_j} deadline={task.Due_Date} "
@@ -160,6 +183,18 @@ class PlanningSolver:
             self.model_builder.build()
             logger.info("[BUILD-PHASE] EXIT model_builder")
             print("[BUILD-PHASE] EXIT model_builder", flush=True)
+
+            # Sanity check: nessun intervallo per task W_j <= 0 e corrispondenza task modellati
+            tasks_with_intervals = set(self.ctx.interval_A_vars.keys()) | set(self.ctx.interval_A3_vars.keys())
+            for t_idx, task in enumerate(self.ctx.request.tasks):
+                if task.W_j <= 0:
+                    assert t_idx not in tasks_with_intervals, (
+                        f"Sanity check fallito: intervallo CP-SAT creato per task {task.ID_Task} con W_j <= 0"
+                    )
+            expected_modeled_count = sum(1 for t in self.ctx.request.tasks if t.W_j > 0)
+            assert len(tasks_with_intervals) == expected_modeled_count, (
+                f"Sanity check fallito: task modellati ({len(tasks_with_intervals)}) != task con W_j > 0 ({expected_modeled_count})"
+            )
             try:
                 if self.progress_callback: self.progress_callback(60)
             except Exception as _pcb_err:

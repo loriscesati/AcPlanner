@@ -1,7 +1,8 @@
 import datetime
 import math
 from collections import defaultdict
-from typing import List, Dict, Any
+from time import perf_counter
+from typing import List, Dict, Any, Optional, Set
 
 from core.logger import get_logger
 
@@ -9,6 +10,7 @@ logger = get_logger('UTILS')
 
 # Costanti di allineamento e tolleranza (layout_solver.py deprecato e disattivato)
 COMPLETION_THRESHOLD = 0.99
+HOURS_COMPLETION_TOLERANCE = 0.99
 HOURS_ROUND_PRECISION = 2
 PROGRESS_ROUND_PRECISION = 4
 FLOAT_TOLERANCE = 1e-4
@@ -21,8 +23,16 @@ def _compute_task_progress_data(
     task_map: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Pre-calcola il progresso di completamento e gli indicatori reale/solver per ogni cantiere."""
+    t0 = perf_counter()
+    task_dates = defaultdict(set)
+    task_slots = defaultdict(int)
+    for e in schedule:
+        tid = e['task_id']
+        task_dates[tid].add(e['date'])
+        task_slots[tid] += 1
+
     task_prog_data = {}
-    for tid in set(e['task_id'] for e in schedule):
+    for tid in task_dates:
         task = task_map.get(tid)
         target_days = 0
         if task:
@@ -33,13 +43,29 @@ def _compute_task_progress_data(
                 if cap > 0:
                     target_days = int(math.ceil(task.W_j / (cap * DEFAULT_SHIFT_HOURS)))
         if target_days <= 0:
-            target_days = len(set(e['date'] for e in schedule if e['task_id'] == tid)) or 1
+            # task orfano o a zero ore: progresso ignoto, MAI 100%
+            slots_count = task_slots[tid]
+            logger.warning(
+                f"[KPI] task={tid} orfano o W_j<=0 (trovati {slots_count} slot nello schedule), "
+                f"progresso impostato a 0.0"
+            )
+            target_days = None
 
-        worked_days = len(set(e['date'] for e in schedule if e['task_id'] == tid))
-        prog = round(worked_days / target_days, PROGRESS_ROUND_PRECISION)
+        if target_days is None:
+            prog = 0.0
+        else:
+            worked_days = len(task_dates[tid])
+            prog = round(worked_days / target_days, PROGRESS_ROUND_PRECISION)
+
         is_solver = tid in completed_task_ids
         is_real = is_solver or (prog >= COMPLETION_THRESHOLD)
         task_prog_data[tid] = (is_solver, is_real, prog)
+
+    elapsed = perf_counter() - t0
+    logger.debug(
+        f"[_compute_task_progress_data] schedule_len={len(schedule)}, "
+        f"unique_tasks={len(task_dates)}, elapsed={elapsed:.6f}s"
+    )
     return task_prog_data
 
 
@@ -196,10 +222,18 @@ def validate_post_processing(raw_schedule: List[Dict[str, Any]], formatted_resul
 
 def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids, task_map, techs_available):
     """Mappatura di tempo reale 1:1 flattata."""
+    t0 = perf_counter()
+    task_dates = defaultdict(set)
+    task_slots = defaultdict(int)
     day_map = defaultdict(list)
-    for e in schedule: day_map[e['date']].append(e)
     ore_fatte_per_task_tot = defaultdict(float)
-    for e in schedule: ore_fatte_per_task_tot[e['task_id']] += e['hours']
+
+    for e in schedule:
+        tid = e['task_id']
+        task_dates[tid].add(e['date'])
+        task_slots[tid] += 1
+        day_map[e['date']].append(e)
+        ore_fatte_per_task_tot[tid] += e['hours']
 
     results = []
     for d in range(horizon_days):
@@ -212,11 +246,23 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
         for e in entries:
             try:
                 t_idx = int(str(e['technician_id']).replace("T", "")) - 1
-            except:
+            except (ValueError, TypeError, KeyError) as exc:
+                logger.warning(
+                    f"[ALIGN] task={e.get('task_id')} technician_id anomalo={e.get('technician_id')!r} "
+                    f"({exc}): slot assegnato alla corsia 1"
+                )
                 t_idx = 0
 
             if t_idx < 0 or t_idx >= row_size or t_idx in used_indices:
-                t_idx = next(i for i in range(row_size) if i not in used_indices)
+                t_idx = next((i for i in range(row_size) if i not in used_indices), None)
+                if t_idx is None:
+                    logger.warning(
+                        f"[FALLBACK-OVERFLOW] Riga satura: task={e['task_id']}, giorno={d_str}, "
+                        f"row_size={row_size}, len(used_indices)={len(used_indices)}. Aggiunta nuovo slot in fondo alla riga."
+                    )
+                    t_idx = row_size
+                    slots.append(None)
+                    row_size = len(slots)
 
             used_indices.add(t_idx)
             tid = e['task_id']
@@ -232,9 +278,9 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
                     if cap > 0:
                         target_days = int(math.ceil(task.W_j / (cap * 6.0)))
             if target_days <= 0:
-                target_days = len(set(x['date'] for x in schedule if x['task_id'] == tid)) or 1
+                target_days = len(task_dates[tid]) or 1
                 
-            worked_days = len(set(x['date'] for x in schedule if x['task_id'] == tid))
+            worked_days = len(task_dates[tid])
             prog = round(worked_days / target_days, 4)
             
             is_completed_solver = tid in completed_ids
@@ -248,6 +294,12 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
                 "progress_real": round(prog, 4)
             }
         results.append({"date": d_str, "slots": slots})
+
+    elapsed = perf_counter() - t0
+    logger.debug(
+        f"[fallback_raw_mapping] schedule_len={len(schedule)}, "
+        f"unique_tasks={len(task_dates)}, elapsed={elapsed:.6f}s"
+    )
     return results
 
 def calculate_kpis_python(
@@ -276,32 +328,42 @@ def calculate_kpis_python(
             "isTaskTotalZero": len(tasks) == 0,
             "totalNeededDays": 0,
             "totalPlannedDays": 0,
+            "overbooked_days": 0,
         }
 
-    # Deduzione dinamica mese primario
-    dates = []
+    # Deduzione dinamica mese primario con parsing singolo della data
+    t0_date_parse = perf_counter()
+    parsed = []
     for e in schedule:
-        dates.append(datetime.datetime.strptime(e['date'], "%Y-%m-%d"))
+        dt = datetime.datetime.strptime(e['date'], "%Y-%m-%d")
+        parsed.append((e, dt))
+    dates = [dt for _, dt in parsed]
     oldest = min(dates)
     primary_month = oldest.month
     primary_year = oldest.year
 
     # Filtro schedule mese primario
     primary_schedule = [
-        e for e in schedule
-        if datetime.datetime.strptime(e['date'], "%Y-%m-%d").month == primary_month
-        and datetime.datetime.strptime(e['date'], "%Y-%m-%d").year == primary_year
+        e for e, dt in parsed
+        if dt.month == primary_month and dt.year == primary_year
     ]
+    elapsed_date_parse = perf_counter() - t0_date_parse
+    logger.debug(
+        f"[calculate_kpis_python:date_parse] schedule_len={len(schedule)}, "
+        f"elapsed={elapsed_date_parse:.6f}s"
+    )
 
-    # Conteggio workedDays e planned slots per task
+    # Conteggio workedDays, planned slots e planned hours per task
     worked_days = 0
     special_states = {'assente', 'ferie', 'meccanico', 'demo', '__idle__', ''}
     primary_task_planned_slots = {}
+    primary_task_planned_hours = {}
     for e in primary_schedule:
         tid = e['task_id']
         if tid.lower() not in special_states:
             worked_days += 1
             primary_task_planned_slots[tid] = primary_task_planned_slots.get(tid, 0) + 1
+            primary_task_planned_hours[tid] = primary_task_planned_hours.get(tid, 0.0) + float(e.get('hours', 0.0))
 
     # Ultimo giorno del mese primario (gestisce correttamente dicembre)
     next_month = primary_month % 12 + 1
@@ -329,6 +391,7 @@ def calculate_kpis_python(
 
     planned_tech_slots = 0   # numeratore
     available_tech_slots = 0  # denominatore
+    overbooked_days = 0
 
     for i in range(1, last_day.day + 1):
         dt = datetime.datetime(primary_year, primary_month, i)
@@ -340,35 +403,65 @@ def calculate_kpis_python(
         if is_closed:
             continue
 
+        planned_day = slots_by_day.get(dt_str, 0)
+
         if is_weekend:
             # Weekend: disponibili solo se c'è straordinario
             if mod and mod.straordinario:
-                available_tech_slots += mod.straordinario.num_tecnici
-                planned_tech_slots += min(slots_by_day.get(dt_str, 0), mod.straordinario.num_tecnici)
+                day_available = mod.straordinario.num_tecnici
+                available_tech_slots += day_available
+                planned_tech_slots += planned_day
+                if planned_day > day_available:
+                    overbooked_days += 1
+                    logger.warning(
+                        f"[KPI] overbooking giorno={dt_str}: pianificati={planned_day} disponibili={day_available}"
+                    )
         else:
             # Giorno lavorativo ordinario
             assenti = (mod.tecnico_indisponibile if mod else 0)
             in_demo = (mod.demo if mod else 0)
             day_available = max(0, n_max - assenti - in_demo)
             available_tech_slots += day_available
-            planned_tech_slots += min(slots_by_day.get(dt_str, 0), day_available)
+            planned_tech_slots += planned_day
+            if planned_day > day_available:
+                overbooked_days += 1
+                logger.warning(
+                    f"[KPI] overbooking giorno={dt_str}: pianificati={planned_day} disponibili={day_available}"
+                )
 
     # Saturazione = pianificate / disponibili (%)
     saturation_index = (planned_tech_slots / available_tech_slots * 100.0) if available_tech_slots > 0 else 0.0
-    saturation_index = min(100.0, max(0.0, saturation_index))
+    saturation_index = max(0.0, saturation_index)
 
     possible_work_days = available_tech_slots  # retrocompatibilità per theoreticalCapacity
     is_capacity_zero = available_tech_slots <= 0
 
     # Completamento famiglie / progetti
-    def get_base_id(tid: str) -> str:
+    def get_base_id(tid: str, all_task_ids: Optional[Set[str]] = None) -> str:
         if tid.endswith('_A') or tid.endswith('_B'):
-            return tid[:-2]
+            base = tid[:-2]
+            if all_task_ids is not None:
+                sibling = base + ('_B' if tid.endswith('_A') else '_A')
+                if sibling in all_task_ids:
+                    return base
+                # nessun sibling reale: il suffisso è parte del codice cantiere
+                logger.info(
+                    f"[KPI-BASE-ID] Suffisso _A/_B ignorato per assenza di sibling: "
+                    f"tid={tid}, base_candidata={base}"
+                )
+                return tid
+            return base   # comportamento legacy se il set non è passato
+        if tid.endswith('_C'):
+            logger.warning(
+                f"[KPI-BASE-ID] Task con suffisso non canonico _C: tid={tid}. "
+                f"Trattato come famiglia separata."
+            )
         return tid
 
+    all_tids = set(t.ID_Task for t in tasks)
     families = {}
     for t in tasks:
-        base_id = get_base_id(t.ID_Task)
+        base_id = get_base_id(t.ID_Task, all_tids)
         families.setdefault(base_id, []).append(t)
 
     completed_count = 0
@@ -377,19 +470,34 @@ def calculate_kpis_python(
 
     for base_id, family in families.items():
         family_completed = True
+        incomplete_details = []
         for task in family:
             wj = task.W_j
             needed = int(math.ceil(wj / h_max))
             planned = primary_task_planned_slots.get(task.ID_Task, 0)
+            ore_pianificate = primary_task_planned_hours.get(task.ID_Task, 0.0)
 
             total_needed += needed
             total_planned += min(planned, needed)
 
-            if planned < needed:
+            if wj > 0 and ore_pianificate < (HOURS_COMPLETION_TOLERANCE * wj):
                 family_completed = False
-        
+                incomplete_details.append({
+                    "task": task.ID_Task,
+                    "wj": wj,
+                    "ore_pianificate": ore_pianificate,
+                    "ratio_ore": round(ore_pianificate / wj, 4),
+                    "slots_planned": planned,
+                    "slots_needed": needed,
+                    "ratio_giorni": round(planned / needed, 4) if needed > 0 else 0.0
+                })
+
         if family_completed and family:
             completed_count += 1
+        elif family and incomplete_details:
+            logger.debug(
+                f"[KPI-FAMILY-INCOMPLETE] famiglia={base_id} dettagli={incomplete_details}"
+            )
 
     completion_rate = (total_planned / total_needed) if total_needed > 0 else 0.0
     completion_rate = min(1.0, max(0.0, completion_rate))
@@ -481,6 +589,7 @@ def calculate_kpis_python(
         "totalNeededDays": total_needed,
         "totalPlannedDays": total_planned,
         "tasksWithMultiBlock": tasks_with_multi_block,
+        "overbooked_days": overbooked_days,
     }
 
 def calculate_gantt_grid_python(

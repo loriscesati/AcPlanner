@@ -4,7 +4,6 @@ import '../core/app_logger.dart';
 import '../services/api_service.dart';
 import '../models/planner_models.dart';
 import '../core/failure.dart';
-import '../services/backend_manager.dart';
 import '../services/payload_builder.dart';
 import '../services/job_polling_service.dart';
 import 'app_config_state.dart';
@@ -39,14 +38,13 @@ class SolverState extends ChangeNotifier {
   List<dynamic>? _backendGanttGrid;
 
   bool _isSolverLocked = false;
+  bool _resultsStale = false;
 
   // Centralized KpiResult cache
   KpiResult _kpiResult = KpiResult.empty;
   List<String> _infeasibilityHints = [];
 
-  SolverState({
-    required ApiService apiService,
-  }) : _apiService = apiService;
+  SolverState({required ApiService apiService}) : _apiService = apiService;
 
   // Getters
   List<ScheduleEntry>? get schedule => _schedule;
@@ -59,11 +57,11 @@ class SolverState extends ChangeNotifier {
   Map<String, dynamic>? get solverDiagnostics => _solverDiagnostics;
   JobStatus get jobStatus => _jobStatus;
   bool get isSolverLocked => _isSolverLocked;
+  bool get resultsStale => _resultsStale;
   LastRunSummary? get lastRunSummary => _lastRunSummary;
   Map<String, dynamic>? get backendKpis => _backendKpis;
   List<dynamic>? get backendGanttGrid => _backendGanttGrid;
   KpiResult get kpiResult => _kpiResult;
-
 
   double getPianificate(String taskId) {
     if (_schedule == null) return 0.0;
@@ -109,7 +107,6 @@ class SolverState extends ChangeNotifier {
       ? "—"
       : "${(_kpiResult.completionRate * 100).toStringAsFixed(1)}%";
 
-
   void recalculateKpis(AppConfigState config, DataState data) {
     final newKpi = KpiEngine.calculate(
       tasks: data.tasks,
@@ -127,18 +124,19 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-
   void forceRecalculate(AppConfigState config, DataState data) {
     recalculateKpis(config, data);
   }
 
-
-  void setScheduleForTesting(List<ScheduleEntry> testSchedule, AppConfigState config, DataState data) {
+  void setScheduleForTesting(
+    List<ScheduleEntry> testSchedule,
+    AppConfigState config,
+    DataState data,
+  ) {
     _schedule = testSchedule;
     recalculateKpis(config, data);
     notifyListeners();
   }
-
 
   void loadResults({
     required List<ScheduleEntry>? schedule,
@@ -149,6 +147,8 @@ class SolverState extends ChangeNotifier {
     required AppConfigState config,
     required DataState data,
   }) {
+    _resultsStale = false;
+    debugPrint('[RESULTS_STALE] loadResults: _resultsStale=false');
     _schedule = schedule;
     _formattedResults = formattedResults;
     _solverDiagnostics = solverDiagnostics;
@@ -161,7 +161,10 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> recomputeKPIsFromServer(AppConfigState config, DataState data) async {
+  Future<void> recomputeKPIsFromServer(
+    AppConfigState config,
+    DataState data,
+  ) async {
     if (_schedule == null || _schedule!.isEmpty) {
       return;
     }
@@ -175,10 +178,7 @@ class SolverState extends ChangeNotifier {
           .where((e) => !e.value.isEmpty)
           .map((e) => e.value.toMap(e.key))
           .toList();
-      final yy = (config.referenceMonth.year % 100).toString().padLeft(
-        2,
-        '0',
-      );
+      final yy = (config.referenceMonth.year % 100).toString().padLeft(2, '0');
       final mm = config.referenceMonth.month.toString().padLeft(2, '0');
       final startDate = "$yy$mm";
       final scheduleMap = _schedule!.map((e) => e.toMap()).toList();
@@ -197,11 +197,30 @@ class SolverState extends ChangeNotifier {
 
           final Map<String, dynamic> kpis =
               backendData['kpis'] as Map<String, dynamic>;
-          final List<dynamic> ganttGrid = backendData['gantt_grid'] as List<dynamic>;
+          final List<dynamic> ganttGrid =
+              backendData['gantt_grid'] as List<dynamic>;
+
+          final rawFormatted =
+              backendData['formatted_results'] as List<dynamic>?;
+          final formatted = rawFormatted != null
+              ? List<Map<String, dynamic>>.from(
+                  rawFormatted.map((e) => Map<String, dynamic>.from(e as Map)),
+                )
+              : _formattedResults;
+
+          if (formatted != _formattedResults) {
+            final prevLen = _formattedResults?.length ?? 0;
+            final newLen = formatted?.length ?? 0;
+            if (prevLen != newLen) {
+              debugPrint(
+                '[RECOMPUTE] formatted_results aggiornato: righe_precedenti=$prevLen, righe_nuove=$newLen',
+              );
+            }
+          }
 
           loadResults(
             schedule: _schedule,
-            formattedResults: _formattedResults,
+            formattedResults: formatted,
             solverDiagnostics: _solverDiagnostics,
             backendKpis: kpis,
             backendGanttGrid: ganttGrid,
@@ -224,17 +243,13 @@ class SolverState extends ChangeNotifier {
     }
   }
 
-
-
-
   void setOptimizing(bool value) {
     _isOptimizing = value;
     if (value) {
       _startSolveTimer();
     } else {
       _stopSolveTimer();
-      if (_jobStatus != JobStatus.failed &&
-          _jobStatus != JobStatus.completed) {
+      if (_jobStatus != JobStatus.failed && _jobStatus != JobStatus.completed) {
         _jobStatus = JobStatus.idle;
         rawProgress.value = 0;
       }
@@ -260,21 +275,32 @@ class SolverState extends ChangeNotifier {
   Future<void> stopOptimization() async {
     final jobId = _currentJobId;
     if (jobId == null) {
-      AppLogger.warn('SOLVER', '[STOP_SOLVE] Nessun cantiere in calcolo attivo da fermare.');
+      AppLogger.warn(
+        'SOLVER',
+        '[STOP_SOLVE] Nessun cantiere in calcolo attivo da fermare.',
+      );
       return;
     }
-    AppLogger.info('SOLVER', '[STOP_SOLVE] Invio interruzione per jobId=$jobId');
+    AppLogger.info(
+      'SOLVER',
+      '[STOP_SOLVE] Invio interruzione per jobId=$jobId',
+    );
     final result = await _apiService.stopOptimization(jobId);
     result.fold(
       onSuccess: (_) {
-        AppLogger.info('SOLVER', '[STOP_SOLVE] Segnale di stop inviato con successo al motore.');
+        AppLogger.info(
+          'SOLVER',
+          '[STOP_SOLVE] Segnale di stop inviato con successo al motore.',
+        );
       },
       onError: (failure) {
-        AppLogger.error('SOLVER', '[STOP_SOLVE] Impossibile inviare segnale di stop: ${failure.message}');
+        AppLogger.error(
+          'SOLVER',
+          '[STOP_SOLVE] Impossibile inviare segnale di stop: ${failure.message}',
+        );
       },
     );
   }
-
 
   void setJobStatus(JobStatus status) {
     _jobStatus = status;
@@ -314,18 +340,15 @@ class SolverState extends ChangeNotifier {
     );
   }
 
-
   void setLastError(Failure? failure) {
     _lastError = failure;
     notifyListeners();
   }
 
-
   void setSelectedTask(String? taskId) {
     _selectedTaskId = taskId;
     notifyListeners();
   }
-
 
   void setSwapSource(TaskModel? task) {
     _swapSource = task;
@@ -338,8 +361,16 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-
   bool executeSwap(TaskModel target, AppConfigState config, DataState data) {
+    if (_resultsStale) {
+      debugPrint('[SWAP_REJECTED] _resultsStale=true: swap refused');
+      setLastError(
+        Failure(
+          "I risultati mostrati non corrispondono ai dati attuali (ultimo calcolo fallito). Rieseguire l'ottimizzazione prima di modificare manualmente il piano.",
+        ),
+      );
+      return false;
+    }
     if (_swapSource == null) return false;
     final source = _swapSource!;
     if (source.id == target.id) {
@@ -356,15 +387,15 @@ class SolverState extends ChangeNotifier {
     final targetDate = target.startDateUserJ;
 
     // Mutiamo lo stato dei task nel SSOT (DataState)
-    data.updateTaskProperty(source.id, (t) => t.copyWith(
-      startDateUserJ: targetDate,
-      isManualModification: true,
-    ));
+    data.updateTaskProperty(
+      source.id,
+      (t) => t.copyWith(startDateUserJ: targetDate, isManualModification: true),
+    );
 
-    data.updateTaskProperty(target.id, (t) => t.copyWith(
-      startDateUserJ: sourceDate,
-      isManualModification: true,
-    ));
+    data.updateTaskProperty(
+      target.id,
+      (t) => t.copyWith(startDateUserJ: sourceDate, isManualModification: true),
+    );
 
     // Inoltre scambiamo anche lo schedule locale (visualizzato nel Gantt prima di una nuova ottimizzazione)
     executeScheduleSwap(source, target);
@@ -377,7 +408,6 @@ class SolverState extends ChangeNotifier {
     recomputeKPIsFromServer(config, data);
     return true;
   }
-
 
   bool executeScheduleSwap(TaskModel source, TaskModel target) {
     if (_schedule == null) return false;
@@ -421,7 +451,6 @@ class SolverState extends ChangeNotifier {
     return true;
   }
 
-
   void lockSolver(String taskId) {
     assert(!_isSolverLocked, "Solver must be unlocked before locking");
     _isSolverLocked = true;
@@ -432,7 +461,6 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-
   void unlockSolver(String reason) {
     _isSolverLocked = false;
     AppLogger.info(
@@ -441,7 +469,6 @@ class SolverState extends ChangeNotifier {
     );
     notifyListeners();
   }
-
 
   Future<void> checkBackendHealth() async {
     if (_isOptimizing) return; // Sospendi health check durante job attivo
@@ -453,11 +480,10 @@ class SolverState extends ChangeNotifier {
     );
   }
 
-
-
-
-
-  Future<bool> optimize({required AppConfigState config, required DataState dataState}) async {
+  Future<bool> optimize({
+    required AppConfigState config,
+    required DataState dataState,
+  }) async {
     try {
       if (_isSolverLocked || _isOptimizing) {
         return false;
@@ -478,10 +504,7 @@ class SolverState extends ChangeNotifier {
       );
 
       // 1. Preparazione Payload
-      final yy = (config.referenceMonth.year % 100).toString().padLeft(
-        2,
-        '0',
-      );
+      final yy = (config.referenceMonth.year % 100).toString().padLeft(2, '0');
       final mm = config.referenceMonth.month.toString().padLeft(2, '0');
       final formattedDate = "$yy$mm";
       final settings = PayloadBuilder.buildOptimizationSettings(config);
@@ -521,6 +544,8 @@ class SolverState extends ChangeNotifier {
 
       // 5. Se job_id mancante o fallimento API
       if (startResult.isError) {
+        _resultsStale = true;
+        debugPrint('[RESULTS_STALE] startResult error: _resultsStale=true');
         setLastError(startResult.failure!);
         setJobStatus(JobStatus.failed);
         setOptimizing(false); // Sblocchiamo la UI
@@ -539,6 +564,8 @@ class SolverState extends ChangeNotifier {
       _pollJobStatus(_currentJobId!, config, dataState);
       return true;
     } catch (e) {
+      _resultsStale = true;
+      debugPrint('[RESULTS_STALE] optimize exception: _resultsStale=true');
       setLastError(Failure(e.toString()));
       setJobStatus(JobStatus.failed);
       setOptimizing(false);
@@ -550,10 +577,17 @@ class SolverState extends ChangeNotifier {
     }
   }
 
-  Future<void> _pollJobStatus(String jobId, AppConfigState config, DataState dataState) async {
+  Future<void> _pollJobStatus(
+    String jobId,
+    AppConfigState config,
+    DataState dataState,
+  ) async {
     final pollingService = JobPollingService(_apiService);
-    
-    await for (final event in pollingService.startPolling(jobId, isOptimizing: () => _isOptimizing && _currentJobId == jobId)) {
+
+    await for (final event in pollingService.startPolling(
+      jobId,
+      isOptimizing: () => _isOptimizing && _currentJobId == jobId,
+    )) {
       switch (event.type) {
         case JobPollEventType.progress:
           rawProgress.value = event.progress;
@@ -564,11 +598,15 @@ class SolverState extends ChangeNotifier {
           _processResults(event.data!, jobId, event.elapsed, config, dataState);
           break;
         case JobPollEventType.failed:
+          _resultsStale = true;
+          debugPrint('[RESULTS_STALE] job failed: _resultsStale=true');
           setLastError(Failure(event.errorMessage ?? "Errore sconosciuto."));
           setJobStatus(JobStatus.failed);
           setOptimizing(false);
           break;
         case JobPollEventType.infeasible:
+          _resultsStale = true;
+          debugPrint('[RESULTS_STALE] job infeasible: _resultsStale=true');
           _isSolverLocked = false;
           _currentJobId = null;
           notifyListeners();
@@ -583,14 +621,17 @@ class SolverState extends ChangeNotifier {
           setOptimizing(false);
           break;
         case JobPollEventType.error:
-          setLastError(event.failure ?? Failure("Errore di comunicazione col backend."));
+          _resultsStale = true;
+          debugPrint('[RESULTS_STALE] job error: _resultsStale=true');
+          setLastError(
+            event.failure ?? Failure("Errore di comunicazione col backend."),
+          );
           setJobStatus(JobStatus.failed);
           setOptimizing(false);
           break;
       }
     }
   }
-
 
   bool _processResults(
     Map<String, dynamic> data,
@@ -680,14 +721,16 @@ class SolverState extends ChangeNotifier {
     );
 
     setJobStatus(JobStatus.completed);
+    _resultsStale = false;
+    debugPrint('[RESULTS_STALE] _processResults: _resultsStale=false');
     rawProgress.value = 100;
     _logOptimizationSummary(data, elapsed);
     setOptimizing(false);
     return true;
   }
 
-
   void clearResults({AppConfigState? config, DataState? data}) {
+    _resultsStale = false;
     _schedule = null;
     _formattedResults = null;
     _solverDiagnostics = null;
@@ -701,7 +744,6 @@ class SolverState extends ChangeNotifier {
       notifyListeners();
     }
   }
-
 
   void clearAll() {
     _schedule = null;

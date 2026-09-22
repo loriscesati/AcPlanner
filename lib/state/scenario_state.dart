@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../models/scenario_model.dart';
 import '../models/planner_models.dart';
@@ -354,14 +355,84 @@ class ScenarioState extends ChangeNotifier {
   }
 
 
-  Future<void> resetWorkspace({
+  Map<String, dynamic> _canonicalMap(Map<String, dynamic> map) {
+    final sorted = <String, dynamic>{};
+    final keys = map.keys.toList()..sort();
+    for (final k in keys) {
+      final v = map[k];
+      if (v is Map<String, dynamic>) {
+        sorted[k] = _canonicalMap(v);
+      } else {
+        sorted[k] = v;
+      }
+    }
+    return sorted;
+  }
+
+  bool isScenarioDirty({
+    required DataState data,
+    required SolverState solver,
+    required AppConfigState config,
+  }) {
+    if (_activeScenario == null) return false;
+    final current = _buildScenarioFromState(
+      id: _activeScenario!.id,
+      name: _activeScenario!.name,
+      data: data,
+      solver: solver,
+      config: config,
+    );
+    final currentMap = current.toMap()..remove('createdAt');
+    final activeMap = _activeScenario!.toMap()..remove('createdAt');
+    return jsonEncode(_canonicalMap(currentMap)) != jsonEncode(_canonicalMap(activeMap));
+  }
+
+  Future<bool> resetWorkspace({
     required DataState data,
     required SolverState solver,
     required AppConfigState config,
   }) async {
-    await _runAsyncOperation<void>(
-      resetActiveScenario: true,
+    return await _runAsyncOperation<bool>(
+      resetActiveScenario: false,
       action: () async {
+        if (_activeScenario != null &&
+            isScenarioDirty(data: data, solver: solver, config: config)) {
+          final scenarioToSave = _buildScenarioFromState(
+            id: _activeScenario!.id,
+            name: _activeScenario!.name,
+            data: data,
+            solver: solver,
+            config: config,
+          );
+
+          debugPrint('[SCENARIO_STATE] resetWorkspace: scenario ${_activeScenario!.id} is dirty, saving before reset...');
+          bool saveOk = false;
+          try {
+            saveOk = await _service.saveScenario(scenarioToSave);
+          } catch (e) {
+            debugPrint('[SCENARIO_STATE] resetWorkspace: saving active scenario ${_activeScenario!.id} FAILED with exception: $e');
+            debugPrint('[SCENARIO_STATE] resetWorkspace: ABORTED reset, reason: $e');
+            _lastScenarioError = Failure("Salvataggio dello scenario non riuscito prima del reset: $e");
+            notifyListeners();
+            return false;
+          }
+
+          if (!saveOk) {
+            debugPrint('[SCENARIO_STATE] resetWorkspace: saving active scenario ${_activeScenario!.id} FAILED (returned false)');
+            debugPrint('[SCENARIO_STATE] resetWorkspace: ABORTED reset, reason: saveScenario returned false');
+            _lastScenarioError = Failure("Salvataggio dello scenario non riuscito prima del reset.");
+            notifyListeners();
+            return false;
+          }
+
+          final allScenarios = await _service.listScenarios();
+          _scenarios = allScenarios.where((s) => s.id != 'autosave_draft').toList();
+          debugPrint('[SCENARIO_STATE] resetWorkspace: saving active scenario ${_activeScenario!.id} before reset: OK');
+        } else {
+          debugPrint('[SCENARIO_STATE] resetWorkspace: scenario not dirty (or no active scenario), proceed with reset');
+        }
+
+        // Solo a esito positivo: procedere con l'azzeramento attuale
         await _service.deleteScenario('autosave_draft');
         config.setHMax(6.0);
         config.setNMax(4);
@@ -371,10 +442,13 @@ class ScenarioState extends ChangeNotifier {
         
         data.clearAll();
         solver.clearAll();
+        _activeScenario = null;
+        debugPrint('[SCENARIO_STATE] resetWorkspace: reset OK');
         AppLogger.info('SCENARIO_STATE', "Workspace resettato e autosave eliminata con successo.");
+        return true;
       },
       errorMessage: "Errore durante il reset del workspace",
-      fallbackValue: null,
+      fallbackValue: false,
     );
   }
 
@@ -416,10 +490,10 @@ class ScenarioState extends ChangeNotifier {
         );
 
         if (format == 'xlsx') {
-          final resultPath = ExcelParserService.exportToXLSX(payload, targetPath);
+          final resultPath = await ExcelParserService.exportToXLSX(payload, targetPath);
           return [resultPath];
         } else {
-          final resultPaths = ExcelParserService.exportToCSV(payload, targetPath);
+          final resultPaths = await ExcelParserService.exportToCSV(payload, targetPath);
           return resultPaths;
         }
       },

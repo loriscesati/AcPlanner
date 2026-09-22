@@ -1,3 +1,9 @@
-fastapi
-uvicorn
-ortools
+# AcPlanner Backend - Dipendenze di produzione
+fastapi==0.140.7
+uvicorn==0.51.0
+ortools==9.15.6755
+pydantic==2.13.3
+psutil==7.2.2
+
+# Strumenti di build (opzionale per sviluppo/compilazione eseguibile standalone)
+pyinstaller==6.20.0
