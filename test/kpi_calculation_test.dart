@@ -7,9 +7,26 @@ import 'package:ac_planner/services/api_service.dart';
 import 'package:ac_planner/services/backend_manager.dart';
 import 'package:ac_planner/services/settings_service.dart';
 
+import 'package:ac_planner/core/failure.dart';
+
 // Usiamo Fake invece di Mock per evitare errori di implementazione incompleta
 // senza dover usare build_runner.
-class MockApiService extends Fake implements ApiService {}
+class MockApiService extends Fake implements ApiService {
+  @override
+  Future<Result<List<Map<String, dynamic>>>> getSolverSettingsMetadata() async {
+    return Result.success([]);
+  }
+
+  @override
+  Future<Result<Map<String, dynamic>>> getSolverSettingsRegistry() async {
+    return Result.success({});
+  }
+
+  @override
+  Future<Result<Map<String, dynamic>>> getSettingsSchema() async {
+    return Result.success({'properties': {}});
+  }
+}
 
 class MockBackendManager extends Fake implements BackendManager {}
 
