@@ -51,3 +51,6 @@ build/
 # Binari compilati
 *.exe
 assets/bin/
+
+# Local test output artifacts
+test_output_full*.txt
