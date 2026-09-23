@@ -15,6 +15,7 @@ import 'gantt_special_cell.dart';
 import 'gantt_date_header.dart';
 import 'gantt_cell_painters.dart';
 import 'gantt_tasks_painter.dart';
+import 'gantt_canvas_chart.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import '../../core/date_utils.dart';
@@ -22,8 +23,6 @@ import 'package:collection/collection.dart';
 
 import '../../models/planner_models.dart';
 import '../../theme.dart';
-
-
 
 class GanttChart extends StatefulWidget {
   final GanttLayoutResult layout;
@@ -35,6 +34,8 @@ class GanttChart extends StatefulWidget {
 }
 
 class _GanttChartState extends State<GanttChart> {
+  static const bool _useCanvasGantt = false;
+
   late final ScrollController _verticalController = ScrollController();
   late final ScrollController _horizontalController = ScrollController();
   late final ScrollController _wipScrollController = ScrollController();
@@ -60,7 +61,8 @@ class _GanttChartState extends State<GanttChart> {
   @override
   void initState() {
     super.initState();
-    _visibleColumns = widget.layout.totalCols; // Default zoom showing all columns
+    _visibleColumns =
+        widget.layout.totalCols; // Default zoom showing all columns
     _currentLayout = widget.layout;
   }
 
@@ -85,14 +87,14 @@ class _GanttChartState extends State<GanttChart> {
     final tasks = context.read<DataState>().tasks;
     final solver = context.read<SolverState>();
     final config = context.read<AppConfigState>();
-    
+
     final newLayout = GanttLayoutEngine.calculate(
       tasks: tasks,
       schedule: solver.schedule,
       nMax: config.nMax,
       modifiers: context.read<DataState>().modifiers,
     );
-    
+
     setState(() {
       _currentLayout = newLayout;
     });
@@ -110,11 +112,17 @@ class _GanttChartState extends State<GanttChart> {
     double hMax,
     double overtimeLimit,
   ) {
-    final sourceVector = source.calculateRequiredWorkforceVector(hMax: hMax, overtimeLimit: overtimeLimit);
+    final sourceVector = source.calculateRequiredWorkforceVector(
+      hMax: hMax,
+      overtimeLimit: overtimeLimit,
+    );
     return allTasks
         .where((taskItem) {
           if (taskItem.id == source.id) return false;
-          final taskVector = taskItem.calculateRequiredWorkforceVector(hMax: hMax, overtimeLimit: overtimeLimit);
+          final taskVector = taskItem.calculateRequiredWorkforceVector(
+            hMax: hMax,
+            overtimeLimit: overtimeLimit,
+          );
           return _areVectorsCompatible(taskVector, sourceVector);
         })
         .map((taskItem) => taskItem.id)
@@ -149,7 +157,9 @@ class _GanttChartState extends State<GanttChart> {
   /// Selects all slots of the same taskId on the same day (block selection).
   void _selectBlockDay(String taskId, DateTime date) {
     final Set<GanttCellSelected> block = {};
-    final dayIndex = widget.layout.days.indexWhere((dayLayout) => dayLayout.date == date);
+    final dayIndex = widget.layout.days.indexWhere(
+      (dayLayout) => dayLayout.date == date,
+    );
     if (dayIndex != -1) {
       final day = widget.layout.days[dayIndex];
       for (final cell in day.cells) {
@@ -165,13 +175,17 @@ class _GanttChartState extends State<GanttChart> {
       }
     }
     assert(
-      block.every((selectedCell) => selectedCell.taskId == taskId && selectedCell.date == date),
+      block.every(
+        (selectedCell) =>
+            selectedCell.taskId == taskId && selectedCell.date == date,
+      ),
       'All block-selected cells must share the same taskId and date',
     );
     setState(() {
       _selectedCells = block;
     });
-    final slots = block.map((selectedCell) => selectedCell.colIndex).toList()..sort();
+    final slots = block.map((selectedCell) => selectedCell.colIndex).toList()
+      ..sort();
     AppLogger.trace(
       'GANTT',
       '[BLOCK_SELECT_DAY] taskId=$taskId date=${date.toIso8601String().split('T')[0]} selectedSlots=$slots',
@@ -191,7 +205,9 @@ class _GanttChartState extends State<GanttChart> {
 
     final first = selection.first;
     final day = widget.layout.days[first.$1];
-    final cell = day.cells.firstWhere((layoutCell) => layoutCell.colIndex == first.$2);
+    final cell = day.cells.firstWhere(
+      (layoutCell) => layoutCell.colIndex == first.$2,
+    );
     final taskId = cell.taskId!;
 
     final Set<GanttCellSelected> block = selection
@@ -269,7 +285,12 @@ class _GanttChartState extends State<GanttChart> {
     );
     final config = context.watch<AppConfigState>();
     final swapCompatibleIds = swapSource != null
-        ? _computeCompatibleIds(swapSource, allTasks, config.hMax, config.overtimeLimit)
+        ? _computeCompatibleIds(
+            swapSource,
+            allTasks,
+            config.hMax,
+            config.overtimeLimit,
+          )
         : null;
     final lockedTaskIds = allTasks
         .where((t) => t.isFixed || t.preemptionLock)
@@ -288,29 +309,47 @@ class _GanttChartState extends State<GanttChart> {
         );
         const headerHeight = 40.0;
 
+        final Set<int> monthSeparatorRows = <int>{};
+        for (int i = 1; i < _currentLayout.days.length; i++) {
+          if (_currentLayout.days[i].date.month !=
+              _currentLayout.days[i - 1].date.month) {
+            monthSeparatorRows.add(i);
+          }
+        }
+
+        assert(() {
+          final mode = _useCanvasGantt ? 'canvas' : 'legacy';
+          debugPrint(
+            '[GANTT_RENDERER] mode=$mode days=${_currentLayout.days.length} slots=${_currentLayout.totalCols} colWidth=$colWidth',
+          );
+          return true;
+        }());
+
         final double totalHeight = _currentLayout.days.length * rowHeight;
         final double totalWidth = _currentLayout.totalCols * colWidth;
 
-        final paintChild = GestureDetector(
-          onPanStart: (_) => _notifyReadOnlyConsultative(),
-          child: RepaintBoundary(
-            key: ValueKey(_currentLayout),
-            child: CustomPaint(
-              size: Size(totalWidth, totalHeight),
-              painter: GanttTasksPainter(
-                layout: _currentLayout,
-                colWidth: colWidth,
-                rowHeight: rowHeight,
-                selectedTaskId: selectedTaskId,
-                selectedCells: _selectedCells,
-                colorScheme: Theme.of(context).colorScheme,
-                swapSourceTaskId: swapSource?.id,
-                swapCompatibleIds: swapCompatibleIds,
-                lockedTaskIds: lockedTaskIds,
-              ),
-            ),
-          ),
-        );
+        final paintChild = !_useCanvasGantt
+            ? GestureDetector(
+                onPanStart: (_) => _notifyReadOnlyConsultative(),
+                child: RepaintBoundary(
+                  key: ValueKey(_currentLayout),
+                  child: CustomPaint(
+                    size: Size(totalWidth, totalHeight),
+                    painter: GanttTasksPainter(
+                      layout: _currentLayout,
+                      colWidth: colWidth,
+                      rowHeight: rowHeight,
+                      selectedTaskId: selectedTaskId,
+                      selectedCells: _selectedCells,
+                      colorScheme: Theme.of(context).colorScheme,
+                      swapSourceTaskId: swapSource?.id,
+                      swapCompatibleIds: swapCompatibleIds,
+                      lockedTaskIds: lockedTaskIds,
+                    ),
+                  ),
+                ),
+              )
+            : null;
 
         final unplannedTasks = _getUnplannedTasks(context);
         final hasUnplanned = unplannedTasks.isNotEmpty;
@@ -339,387 +378,427 @@ class _GanttChartState extends State<GanttChart> {
                   child: Stack(
                     alignment: Alignment.topLeft,
                     children: [
-                      Scrollbar(
-                        controller: _verticalController,
-                        thumbVisibility: true,
-                        trackVisibility: true,
-                        interactive: true,
-                        child: TableView.builder(
-                          verticalDetails: ScrollableDetails.vertical(
-                            controller: _verticalController,
+                      if (_useCanvasGantt)
+                        Positioned.fill(
+                          child: GanttCanvasChart(
+                            dayCount: _currentLayout.days.length,
+                            slotCount: _currentLayout.totalCols,
+                            technicianColumnWidth: colWidth,
+                            monthSeparatorRows: monthSeparatorRows,
+                            colorScheme: Theme.of(context).colorScheme,
                           ),
-                          horizontalDetails: ScrollableDetails.horizontal(
-                            controller: _horizontalController,
-                          ),
-                          columnCount: _currentLayout.totalCols + 1,
-                          rowCount: _currentLayout.days.length + 1,
-                          pinnedColumnCount: 1,
-                          pinnedRowCount: 1,
-                          columnBuilder: (index) {
-                            if (index == 0) {
-                              return const TableSpan(
-                                extent: FixedTableSpanExtent(dateColWidth),
-                                foregroundDecoration: TableSpanDecoration(
-                                  border: TableSpanBorder(
-                                    trailing: BorderSide(color: Colors.black12),
+                        )
+                      else ...[
+                        Scrollbar(
+                          controller: _verticalController,
+                          thumbVisibility: true,
+                          trackVisibility: true,
+                          interactive: true,
+                          child: TableView.builder(
+                            verticalDetails: ScrollableDetails.vertical(
+                              controller: _verticalController,
+                            ),
+                            horizontalDetails: ScrollableDetails.horizontal(
+                              controller: _horizontalController,
+                            ),
+                            columnCount: _currentLayout.totalCols + 1,
+                            rowCount: _currentLayout.days.length + 1,
+                            pinnedColumnCount: 1,
+                            pinnedRowCount: 1,
+                            columnBuilder: (index) {
+                              if (index == 0) {
+                                return const TableSpan(
+                                  extent: FixedTableSpanExtent(dateColWidth),
+                                  foregroundDecoration: TableSpanDecoration(
+                                    border: TableSpanBorder(
+                                      trailing: BorderSide(
+                                        color: Colors.black12,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              );
-                            }
-
-                            return TableSpan(
-                              extent: FixedTableSpanExtent(colWidth),
-                              foregroundDecoration: const TableSpanDecoration(
-                                border: TableSpanBorder(
-                                  trailing: BorderSide(color: Colors.black12),
-                                ),
-                              ),
-                            );
-                          },
-                          rowBuilder: (index) {
-                            if (index == 0) {
-                              return const TableSpan(
-                                extent: FixedTableSpanExtent(headerHeight),
-                                foregroundDecoration: TableSpanDecoration(
-                                  border: TableSpanBorder(
-                                    trailing: BorderSide(color: Colors.black12),
-                                  ),
-                                ),
-                              );
-                            }
-                            final date = _currentLayout.days[index - 1].date;
-                            BorderSide trailingBorder = const BorderSide(
-                              color: Colors.black12,
-                            );
-                            if (index < _currentLayout.days.length) {
-                              final nextDate = _currentLayout.days[index].date;
-                              if (nextDate.month != date.month) {
-                                trailingBorder = const BorderSide(
-                                  color: Colors.black,
-                                  width: 2.5,
                                 );
                               }
-                            }
 
-                            return TableSpan(
-                              extent: const FixedTableSpanExtent(rowHeight),
-                              foregroundDecoration: TableSpanDecoration(
-                                border: TableSpanBorder(
-                                  trailing: trailingBorder,
-                                ),
-                              ),
-                            );
-                          },
-                          cellBuilder: (context, vicinity) {
-                            if (vicinity.row == 0 && vicinity.column == 0) {
-                              return TableViewCell(
-                                child: _buildHeaderCell("", isHeader: true),
-                              );
-                            }
-
-                            if (vicinity.row == 0) {
-                              return TableViewCell(
-                                child: _buildHeaderCell(
-                                  "Tek. ${vicinity.column}",
-                                  isHeader: true,
-                                  colIndex: vicinity.column,
-                                ),
-                              );
-                            }
-
-                            final dayLayout =
-                                _currentLayout.days[vicinity.row - 1];
-                            if (vicinity.column == 0) {
-                              return TableViewCell(
-                                child: _buildDateCell(
-                                  dayLayout.date,
-                                  vicinity.row,
-                                  modifiers,
-                                ),
-                              );
-                            }
-
-                            final cell = _getCellAt(
-                              dayLayout,
-                              vicinity.column - 1,
-                            );
-                            Widget? cellWidget;
-
-                            if (cell != null &&
-                                cell.colIndex == vicinity.column - 1) {
-                              switch (cell.type) {
-                                case GanttCellType.task:
-                                  cellWidget = _buildEmptyCell(
-                                    vicinity.row,
-                                    cell.colIndex,
-                                    dayLayout.date,
-                                  );
-                                  break;
-                                case GanttCellType.nullSlot:
-                                  cellWidget = _buildEmptyCell(
-                                    vicinity.row,
-                                    cell.colIndex,
-                                    dayLayout.date,
-                                  );
-                                  break;
-                                case GanttCellType.error:
-                                  cellWidget = _buildErrorCell(cell);
-                                  break;
-                                default:
-                                  cellWidget = _buildSpecialCell(
-                                    cell,
-                                    colWidth,
-                                    vicinity.row,
-                                  );
-                                  break;
-                              }
-                            }
-
-                            return TableViewCell(
-                              child: cellWidget ?? const SizedBox.expand(),
-                            );
-                          },
-                        ),
-                      ),
-
-                      // Overlay CustomPaint per il rendering dei blocchi task in "Tetris-Style"
-                      Positioned(
-                        left: dateColWidth,
-                        top: headerHeight,
-                        right: 16.0,
-                        bottom: 0,
-                        child: ClipRect(
-                          child: AnimatedBuilder(
-                            animation: Listenable.merge([
-                              _verticalController,
-                              _horizontalController,
-                            ]),
-                            child: paintChild,
-                            builder: (context, child) {
-                              final double xOffset =
-                                  _horizontalController.hasClients
-                                  ? _horizontalController.offset
-                                  : 0.0;
-                              final double yOffset =
-                                  _verticalController.hasClients
-                                  ? _verticalController.offset
-                                  : 0.0;
-                              final double totalHeight =
-                                  _currentLayout.days.length * rowHeight;
-                              final double totalWidth =
-                                  _currentLayout.totalCols * colWidth;
-
-                              return Listener(
-                                behavior: HitTestBehavior.opaque,
-                                onPointerSignal: (pointerSignal) {
-                                  if (pointerSignal is PointerScrollEvent) {
-                                    if (pointerSignal.scrollDelta.dx != 0) {
-                                      final newOffset =
-                                          _horizontalController.offset +
-                                          pointerSignal.scrollDelta.dx;
-                                      _horizontalController.jumpTo(
-                                        newOffset.clamp(
-                                          0.0,
-                                          _horizontalController
-                                              .position
-                                              .maxScrollExtent,
-                                        ),
-                                      );
-                                    } else {
-                                      final newOffset =
-                                          _verticalController.offset +
-                                          pointerSignal.scrollDelta.dy;
-                                      _verticalController.jumpTo(
-                                        newOffset.clamp(
-                                          0.0,
-                                          _verticalController
-                                              .position
-                                              .maxScrollExtent,
-                                        ),
-                                      );
-                                    }
-                                  }
-                                },
-                                onPointerDown: (event) {
-                                  final double absoluteY =
-                                      event.localPosition.dy + yOffset;
-                                  final double absoluteX =
-                                      event.localPosition.dx + xOffset;
-                                  final int row = (absoluteY ~/ rowHeight)
-                                      .clamp(0, _currentLayout.days.length - 1);
-                                  final int col = (absoluteX ~/ colWidth).clamp(
-                                    0,
-                                    _currentLayout.totalCols - 1,
-                                  );
-                                  final dayLayout = _currentLayout.days[row];
-                                  final cell = _getCellAt(dayLayout, col);
-
-                                  final bool isPrimaryClick = event.buttons == kPrimaryButton;
-                                  final bool isSecondaryClick = event.buttons == kSecondaryButton;
-                                  final bool isTaskCell = cell != null &&
-                                      cell.type == GanttCellType.task &&
-                                      cell.taskId != null;
-
-                                  // --- SWAP MODE: intercetta click sinistro prima della selezione normale ---
-                                  if (isPrimaryClick) {
-                                    final solver = context.read<SolverState>();
-                                    if (solver.swapSource != null) {
-                                      final currentSwapSource =
-                                          solver.swapSource!;
-                                      if (isTaskCell) {
-                                        // Trova il TaskModel del target
-                                        final targetTask = context
-                                            .read<DataState>()
-                                            .tasks
-                                            .firstWhereOrNull(
-                                              (taskModel) => taskModel.id == cell.taskId,
-                                            );
-                                        bool isTargetCompatible = false;
-                                        if (targetTask != null) {
-                                          final config = context.read<AppConfigState>();
-                                          final sourceVec = currentSwapSource.calculateRequiredWorkforceVector(
-                                              hMax: config.hMax, overtimeLimit: config.overtimeLimit);
-                                          final targetVec = targetTask.calculateRequiredWorkforceVector(
-                                              hMax: config.hMax, overtimeLimit: config.overtimeLimit);
-                                          isTargetCompatible = _areVectorsCompatible(sourceVec, targetVec) &&
-                                              currentSwapSource.id != targetTask.id;
-                                        }
-
-                                        if (isTargetCompatible && targetTask != null) {
-                                          // Esegui lo swap!
-                                          final swapped = solver.executeSwap(
-                                            targetTask,
-                                            config,
-                                            context.read<DataState>(),
-                                          );
-                                          if (swapped) {
-                                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                                              if (mounted) {
-                                                updateGanttView();
-                                              }
-                                            });
-                                            AppLogger.info(
-                                              'GANTT',
-                                              '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
-                                            );
-                                            AppNotification.showSuccess(
-                                              context,
-                                              'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
-                                              duration: const Duration(seconds: 3),
-                                            );
-                                          }
-                                          return;
-                                        } else {
-                                          // Task non compatibile o stesso task: annulla swap mode
-                                          _cancelSwapMode();
-                                          return;
-                                        }
-                                      } else {
-                                        // Click su cella vuota: annulla swap mode
-                                        _cancelSwapMode();
-                                        return;
-                                      }
-                                    }
-                                  }
-
-                                  if (isPrimaryClick) {
-                                    if (isTaskCell) {
-                                      // Manual double click tracking
-                                      final now = DateTime.now();
-                                      final bool isDoubleClick = _lastTapTime != null &&
-                                          now.difference(_lastTapTime!) <
-                                              const Duration(
-                                                milliseconds: 300,
-                                              ) &&
-                                          _lastTapRow == row &&
-                                          _lastTapCol == col;
-
-                                      if (isDoubleClick) {
-                                        // Double click action
-                                        context
-                                            .read<SolverState>()
-                                            .setSelectedTask(cell.taskId!);
-                                        _selectBlockDay(
-                                          cell.taskId!,
-                                          dayLayout.date,
-                                        );
-                                        scaffoldKey.currentState
-                                            ?.openEndDrawer();
-
-                                        // Reset tap memory
-                                        _lastTapTime = null;
-                                        _lastTapRow = null;
-                                        _lastTapCol = null;
-                                        return;
-                                      }
-
-                                      _lastTapTime = now;
-                                      _lastTapRow = row;
-                                      _lastTapCol = col;
-
-                                      // Single click action
-                                      final isAltPressed =
-                                          HardwareKeyboard
-                                              .instance
-                                              .logicalKeysPressed
-                                              .contains(
-                                                LogicalKeyboardKey.altLeft,
-                                              ) ||
-                                          HardwareKeyboard
-                                              .instance
-                                              .logicalKeysPressed
-                                              .contains(
-                                                LogicalKeyboardKey.altRight,
-                                              );
-                                      context
-                                          .read<SolverState>()
-                                          .setSelectedTask(cell.taskId!);
-                                      if (isAltPressed) {
-                                        _selectBlockCross(row + 1, col);
-                                      } else {
-                                        _selectCell(
-                                          cell.taskId!,
-                                          dayLayout.date,
-                                          col,
-                                        );
-                                      }
-                                    } else {
-                                      _clearSelection();
-                                    }
-                                  } else if (isSecondaryClick) {
-                                    // Right-click action (Secondary tap)
-                                    if (isTaskCell) {
-                                      _showTaskContextMenu(
-                                        context,
-                                        event.position,
-                                        cell.taskId!,
-                                        dayLayout.date,
-                                      );
-                                    }
-                                  }
-                                },
-                                child: Transform.translate(
-                                  offset: Offset(-xOffset, -yOffset),
-                                  child: OverflowBox(
-                                    minWidth: 0.0,
-                                    maxWidth: double.infinity,
-                                    minHeight: 0.0,
-                                    maxHeight: double.infinity,
-                                    alignment: Alignment.topLeft,
-                                    child: SizedBox(
-                                      width: totalWidth,
-                                      height: totalHeight,
-                                      child: child,
-                                    ),
+                              return TableSpan(
+                                extent: FixedTableSpanExtent(colWidth),
+                                foregroundDecoration: const TableSpanDecoration(
+                                  border: TableSpanBorder(
+                                    trailing: BorderSide(color: Colors.black12),
                                   ),
                                 ),
                               );
                             },
+                            rowBuilder: (index) {
+                              if (index == 0) {
+                                return const TableSpan(
+                                  extent: FixedTableSpanExtent(headerHeight),
+                                  foregroundDecoration: TableSpanDecoration(
+                                    border: TableSpanBorder(
+                                      trailing: BorderSide(
+                                        color: Colors.black12,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                              final date = _currentLayout.days[index - 1].date;
+                              BorderSide trailingBorder = const BorderSide(
+                                color: Colors.black12,
+                              );
+                              if (index < _currentLayout.days.length) {
+                                final nextDate =
+                                    _currentLayout.days[index].date;
+                                if (nextDate.month != date.month) {
+                                  trailingBorder = const BorderSide(
+                                    color: Colors.black,
+                                    width: 2.5,
+                                  );
+                                }
+                              }
+
+                              return TableSpan(
+                                extent: const FixedTableSpanExtent(rowHeight),
+                                foregroundDecoration: TableSpanDecoration(
+                                  border: TableSpanBorder(
+                                    trailing: trailingBorder,
+                                  ),
+                                ),
+                              );
+                            },
+                            cellBuilder: (context, vicinity) {
+                              if (vicinity.row == 0 && vicinity.column == 0) {
+                                return TableViewCell(
+                                  child: _buildHeaderCell("", isHeader: true),
+                                );
+                              }
+
+                              if (vicinity.row == 0) {
+                                return TableViewCell(
+                                  child: _buildHeaderCell(
+                                    "Tek. ${vicinity.column}",
+                                    isHeader: true,
+                                    colIndex: vicinity.column,
+                                  ),
+                                );
+                              }
+
+                              final dayLayout =
+                                  _currentLayout.days[vicinity.row - 1];
+                              if (vicinity.column == 0) {
+                                return TableViewCell(
+                                  child: _buildDateCell(
+                                    dayLayout.date,
+                                    vicinity.row,
+                                    modifiers,
+                                  ),
+                                );
+                              }
+
+                              final cell = _getCellAt(
+                                dayLayout,
+                                vicinity.column - 1,
+                              );
+                              Widget? cellWidget;
+
+                              if (cell != null &&
+                                  cell.colIndex == vicinity.column - 1) {
+                                switch (cell.type) {
+                                  case GanttCellType.task:
+                                    cellWidget = _buildEmptyCell(
+                                      vicinity.row,
+                                      cell.colIndex,
+                                      dayLayout.date,
+                                    );
+                                    break;
+                                  case GanttCellType.nullSlot:
+                                    cellWidget = _buildEmptyCell(
+                                      vicinity.row,
+                                      cell.colIndex,
+                                      dayLayout.date,
+                                    );
+                                    break;
+                                  case GanttCellType.error:
+                                    cellWidget = _buildErrorCell(cell);
+                                    break;
+                                  default:
+                                    cellWidget = _buildSpecialCell(
+                                      cell,
+                                      colWidth,
+                                      vicinity.row,
+                                    );
+                                    break;
+                                }
+                              }
+
+                              return TableViewCell(
+                                child: cellWidget ?? const SizedBox.expand(),
+                              );
+                            },
                           ),
                         ),
-                      ),
 
+                        // Overlay CustomPaint per il rendering dei blocchi task in "Tetris-Style"
+                        Positioned(
+                          left: dateColWidth,
+                          top: headerHeight,
+                          right: 16.0,
+                          bottom: 0,
+                          child: ClipRect(
+                            child: AnimatedBuilder(
+                              animation: Listenable.merge([
+                                _verticalController,
+                                _horizontalController,
+                              ]),
+                              child: paintChild,
+                              builder: (context, child) {
+                                final double xOffset =
+                                    _horizontalController.hasClients
+                                    ? _horizontalController.offset
+                                    : 0.0;
+                                final double yOffset =
+                                    _verticalController.hasClients
+                                    ? _verticalController.offset
+                                    : 0.0;
+                                final double totalHeight =
+                                    _currentLayout.days.length * rowHeight;
+                                final double totalWidth =
+                                    _currentLayout.totalCols * colWidth;
 
+                                return Listener(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerSignal: (pointerSignal) {
+                                    if (pointerSignal is PointerScrollEvent) {
+                                      if (pointerSignal.scrollDelta.dx != 0) {
+                                        final newOffset =
+                                            _horizontalController.offset +
+                                            pointerSignal.scrollDelta.dx;
+                                        _horizontalController.jumpTo(
+                                          newOffset.clamp(
+                                            0.0,
+                                            _horizontalController
+                                                .position
+                                                .maxScrollExtent,
+                                          ),
+                                        );
+                                      } else {
+                                        final newOffset =
+                                            _verticalController.offset +
+                                            pointerSignal.scrollDelta.dy;
+                                        _verticalController.jumpTo(
+                                          newOffset.clamp(
+                                            0.0,
+                                            _verticalController
+                                                .position
+                                                .maxScrollExtent,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  onPointerDown: (event) {
+                                    final double absoluteY =
+                                        event.localPosition.dy + yOffset;
+                                    final double absoluteX =
+                                        event.localPosition.dx + xOffset;
+                                    final int row = (absoluteY ~/ rowHeight)
+                                        .clamp(
+                                          0,
+                                          _currentLayout.days.length - 1,
+                                        );
+                                    final int col = (absoluteX ~/ colWidth)
+                                        .clamp(0, _currentLayout.totalCols - 1);
+                                    final dayLayout = _currentLayout.days[row];
+                                    final cell = _getCellAt(dayLayout, col);
+
+                                    final bool isPrimaryClick =
+                                        event.buttons == kPrimaryButton;
+                                    final bool isSecondaryClick =
+                                        event.buttons == kSecondaryButton;
+                                    final bool isTaskCell =
+                                        cell != null &&
+                                        cell.type == GanttCellType.task &&
+                                        cell.taskId != null;
+
+                                    // --- SWAP MODE: intercetta click sinistro prima della selezione normale ---
+                                    if (isPrimaryClick) {
+                                      final solver = context
+                                          .read<SolverState>();
+                                      if (solver.swapSource != null) {
+                                        final currentSwapSource =
+                                            solver.swapSource!;
+                                        if (isTaskCell) {
+                                          // Trova il TaskModel del target
+                                          final targetTask = context
+                                              .read<DataState>()
+                                              .tasks
+                                              .firstWhereOrNull(
+                                                (taskModel) =>
+                                                    taskModel.id == cell.taskId,
+                                              );
+                                          bool isTargetCompatible = false;
+                                          if (targetTask != null) {
+                                            final config = context
+                                                .read<AppConfigState>();
+                                            final sourceVec = currentSwapSource
+                                                .calculateRequiredWorkforceVector(
+                                                  hMax: config.hMax,
+                                                  overtimeLimit:
+                                                      config.overtimeLimit,
+                                                );
+                                            final targetVec = targetTask
+                                                .calculateRequiredWorkforceVector(
+                                                  hMax: config.hMax,
+                                                  overtimeLimit:
+                                                      config.overtimeLimit,
+                                                );
+                                            isTargetCompatible =
+                                                _areVectorsCompatible(
+                                                  sourceVec,
+                                                  targetVec,
+                                                ) &&
+                                                currentSwapSource.id !=
+                                                    targetTask.id;
+                                          }
+
+                                          if (isTargetCompatible &&
+                                              targetTask != null) {
+                                            // Esegui lo swap!
+                                            final swapped = solver.executeSwap(
+                                              targetTask,
+                                              config,
+                                              context.read<DataState>(),
+                                            );
+                                            if (swapped) {
+                                              WidgetsBinding.instance
+                                                  .addPostFrameCallback((_) {
+                                                    if (mounted) {
+                                                      updateGanttView();
+                                                    }
+                                                  });
+                                              AppLogger.info(
+                                                'GANTT',
+                                                '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
+                                              );
+                                              AppNotification.showSuccess(
+                                                context,
+                                                'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
+                                                duration: const Duration(
+                                                  seconds: 3,
+                                                ),
+                                              );
+                                            }
+                                            return;
+                                          } else {
+                                            // Task non compatibile o stesso task: annulla swap mode
+                                            _cancelSwapMode();
+                                            return;
+                                          }
+                                        } else {
+                                          // Click su cella vuota: annulla swap mode
+                                          _cancelSwapMode();
+                                          return;
+                                        }
+                                      }
+                                    }
+
+                                    if (isPrimaryClick) {
+                                      if (isTaskCell) {
+                                        // Manual double click tracking
+                                        final now = DateTime.now();
+                                        final bool isDoubleClick =
+                                            _lastTapTime != null &&
+                                            now.difference(_lastTapTime!) <
+                                                const Duration(
+                                                  milliseconds: 300,
+                                                ) &&
+                                            _lastTapRow == row &&
+                                            _lastTapCol == col;
+
+                                        if (isDoubleClick) {
+                                          // Double click action
+                                          context
+                                              .read<SolverState>()
+                                              .setSelectedTask(cell.taskId!);
+                                          _selectBlockDay(
+                                            cell.taskId!,
+                                            dayLayout.date,
+                                          );
+                                          scaffoldKey.currentState
+                                              ?.openEndDrawer();
+
+                                          // Reset tap memory
+                                          _lastTapTime = null;
+                                          _lastTapRow = null;
+                                          _lastTapCol = null;
+                                          return;
+                                        }
+
+                                        _lastTapTime = now;
+                                        _lastTapRow = row;
+                                        _lastTapCol = col;
+
+                                        // Single click action
+                                        final isAltPressed =
+                                            HardwareKeyboard
+                                                .instance
+                                                .logicalKeysPressed
+                                                .contains(
+                                                  LogicalKeyboardKey.altLeft,
+                                                ) ||
+                                            HardwareKeyboard
+                                                .instance
+                                                .logicalKeysPressed
+                                                .contains(
+                                                  LogicalKeyboardKey.altRight,
+                                                );
+                                        context
+                                            .read<SolverState>()
+                                            .setSelectedTask(cell.taskId!);
+                                        if (isAltPressed) {
+                                          _selectBlockCross(row + 1, col);
+                                        } else {
+                                          _selectCell(
+                                            cell.taskId!,
+                                            dayLayout.date,
+                                            col,
+                                          );
+                                        }
+                                      } else {
+                                        _clearSelection();
+                                      }
+                                    } else if (isSecondaryClick) {
+                                      // Right-click action (Secondary tap)
+                                      if (isTaskCell) {
+                                        _showTaskContextMenu(
+                                          context,
+                                          event.position,
+                                          cell.taskId!,
+                                          dayLayout.date,
+                                        );
+                                      }
+                                    }
+                                  },
+                                  child: Transform.translate(
+                                    offset: Offset(-xOffset, -yOffset),
+                                    child: OverflowBox(
+                                      minWidth: 0.0,
+                                      maxWidth: double.infinity,
+                                      minHeight: 0.0,
+                                      maxHeight: double.infinity,
+                                      alignment: Alignment.topLeft,
+                                      child: SizedBox(
+                                        width: totalWidth,
+                                        height: totalHeight,
+                                        child: child,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
 
                       // Zoom Controller
                       Positioned(
@@ -828,12 +907,17 @@ class _GanttChartState extends State<GanttChart> {
 
     final ganttColors = Theme.of(context).extension<GanttThemeColors>()!;
     final bool isRestrictedDay = isWeekend || isClosed;
-    final int numWorkingTechs = hasOvertime ? mod!.straordinario!.numTecnici : 0;
-    final bool isNonWorkingCell = isRestrictedDay && (!hasOvertime || colIndex >= numWorkingTechs);
+    final int numWorkingTechs = hasOvertime
+        ? mod!.straordinario!.numTecnici
+        : 0;
+    final bool isNonWorkingCell =
+        isRestrictedDay && (!hasOvertime || colIndex >= numWorkingTechs);
 
     final Color bgColor = isNonWorkingCell
         ? ganttColors.weekendBg
-        : (rowIndex.isEven ? ganttColors.alternateRowEven : ganttColors.alternateRowOdd);
+        : (rowIndex.isEven
+              ? ganttColors.alternateRowEven
+              : ganttColors.alternateRowOdd);
 
     // Nessuna gesture drag-drop: la gestione è interamente basata su tap/interazioni statiche
     return GestureDetector(
@@ -860,8 +944,11 @@ class _GanttChartState extends State<GanttChart> {
     final isClosed = mod?.chiusuraAziendale ?? false;
 
     final bool isRestrictedDay = isWeekend || isClosed;
-    final int numWorkingTechs = hasOvertime ? mod!.straordinario!.numTecnici : 0;
-    final bool isCellExcluded = isRestrictedDay && (!hasOvertime || layout.colIndex >= numWorkingTechs);
+    final int numWorkingTechs = hasOvertime
+        ? mod!.straordinario!.numTecnici
+        : 0;
+    final bool isCellExcluded =
+        isRestrictedDay && (!hasOvertime || layout.colIndex >= numWorkingTechs);
 
     if (isCellExcluded) {
       return _buildEmptyCell(rowIndex, layout.colIndex, date);
@@ -968,7 +1055,12 @@ class _GanttChartState extends State<GanttChart> {
     } else {
       final firstEntry = solverState.schedule
           ?.where((entry) => entry.taskId == task.id)
-          .reduce((firstEntry, secondEntry) => firstEntry.date.isBefore(secondEntry.date) ? firstEntry : secondEntry);
+          .reduce(
+            (firstEntry, secondEntry) =>
+                firstEntry.date.isBefore(secondEntry.date)
+                ? firstEntry
+                : secondEntry,
+          );
       initialDate = firstEntry?.date ?? date;
     }
 
@@ -1042,10 +1134,13 @@ class _GanttChartState extends State<GanttChart> {
     if (!data.isDataLoaded) return [];
 
     final schedule = solver.schedule ?? [];
-    
+
     // Raccogliamo le date visibili formattandole per evitare problemi di fuso orario/ore
     final visibleDateStrings = widget.layout.days
-        .map((c) => "${c.date.year}-${c.date.month.toString().padLeft(2, '0')}-${c.date.day.toString().padLeft(2, '0')}")
+        .map(
+          (c) =>
+              "${c.date.year}-${c.date.month.toString().padLeft(2, '0')}-${c.date.day.toString().padLeft(2, '0')}",
+        )
         .toSet();
 
     return data.tasks.where((task) {
@@ -1055,7 +1150,8 @@ class _GanttChartState extends State<GanttChart> {
       // nemmeno un'ora assegnata all'interno delle date attualmente visibili.
       final hasVisibleHours = schedule.any((entry) {
         if (entry.taskId != task.id || entry.hours <= 0) return false;
-        final dateStr = "${entry.date.year}-${entry.date.month.toString().padLeft(2, '0')}-${entry.date.day.toString().padLeft(2, '0')}";
+        final dateStr =
+            "${entry.date.year}-${entry.date.month.toString().padLeft(2, '0')}-${entry.date.day.toString().padLeft(2, '0')}";
         return visibleDateStrings.contains(dateStr);
       });
 
@@ -1172,10 +1268,11 @@ class _GanttChartState extends State<GanttChart> {
                         if (pointerSignal is PointerScrollEvent) {
                           final double delta = pointerSignal.scrollDelta.dy;
                           if (delta != 0) {
-                            final double newOffset = (_wipScrollController.offset + delta).clamp(
-                              0.0,
-                              _wipScrollController.position.maxScrollExtent,
-                            );
+                            final double newOffset =
+                                (_wipScrollController.offset + delta).clamp(
+                                  0.0,
+                                  _wipScrollController.position.maxScrollExtent,
+                                );
                             _wipScrollController.jumpTo(newOffset);
                           }
                         }
@@ -1187,7 +1284,12 @@ class _GanttChartState extends State<GanttChart> {
                         child: ListView.builder(
                           controller: _wipScrollController,
                           scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20), // Spazio per la scrollbar al fondo
+                          padding: const EdgeInsets.fromLTRB(
+                            20,
+                            12,
+                            20,
+                            20,
+                          ), // Spazio per la scrollbar al fondo
                           itemCount: unplannedTasks.length,
                           itemBuilder: (context, index) {
                             final task = unplannedTasks[index];
@@ -1406,14 +1508,19 @@ class _WipTaskCardState extends State<_WipTaskCard> {
     final task = widget.task;
     final swapSource = solver.swapSource;
     final bool isSwapActive = swapSource != null;
-    
+
     bool isCompatible = false;
     if (isSwapActive) {
       final sourceVector = swapSource.calculateRequiredWorkforceVector(
-          hMax: config.hMax, overtimeLimit: config.overtimeLimit);
+        hMax: config.hMax,
+        overtimeLimit: config.overtimeLimit,
+      );
       final targetVector = task.calculateRequiredWorkforceVector(
-          hMax: config.hMax, overtimeLimit: config.overtimeLimit);
-      isCompatible = _areVectorsCompatible(sourceVector, targetVector) &&
+        hMax: config.hMax,
+        overtimeLimit: config.overtimeLimit,
+      );
+      isCompatible =
+          _areVectorsCompatible(sourceVector, targetVector) &&
           swapSource.id != task.id;
     }
 
@@ -1431,7 +1538,11 @@ class _WipTaskCardState extends State<_WipTaskCard> {
             enabled: isCompatible,
             onTap: () {
               if (isCompatible) {
-                final swapped = solver.executeSwap(task, config, context.read<DataState>());
+                final swapped = solver.executeSwap(
+                  task,
+                  config,
+                  context.read<DataState>(),
+                );
                 if (swapped) {
                   AppLogger.info(
                     'GANTT',
