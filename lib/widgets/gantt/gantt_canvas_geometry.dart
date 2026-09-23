@@ -11,19 +11,27 @@ class GanttCanvasGeometry {
   final int dayCount;
   final int slotCount;
   final double dayRowHeight;
+
+  /// - non è una costante di rendering;
+  /// - deve essere il colWidth runtime calcolato dal widget host;
+  /// - deve rispettare il minimo legacy di 60.0;
+  /// - nel futuro Canvas verrà derivato dalla policy zoom esistente basata su _visibleColumns.
   final double technicianColumnWidth;
 
   const GanttCanvasGeometry({
     required this.dayCount,
     required this.slotCount,
+    required this.technicianColumnWidth,
     this.dayRowHeight = GanttCanvasConstants.dayRowHeight,
-    this.technicianColumnWidth = GanttCanvasConstants.technicianColumnWidth,
   }) : assert(dayCount >= 0, 'dayCount deve essere >= 0'),
        assert(slotCount >= 0, 'slotCount deve essere >= 0'),
-       assert(dayRowHeight > 0, 'dayRowHeight deve essere > 0'),
        assert(
-         technicianColumnWidth > 0,
-         'technicianColumnWidth deve essere > 0',
+         dayRowHeight == GanttCanvasConstants.dayRowHeight,
+         'dayRowHeight deve essere == GanttCanvasConstants.dayRowHeight',
+       ),
+       assert(
+         technicianColumnWidth >= GanttCanvasConstants.technicianColumnWidth,
+         'technicianColumnWidth deve essere >= GanttCanvasConstants.technicianColumnWidth',
        );
 
   /// Dimensione complessiva della griglia nel piano world (pixel virtuali).
@@ -77,7 +85,7 @@ class GanttCanvasGeometry {
   /// Restituisce un riassunto testuale delle metriche per debug e diagnostica.
   String debugSummary() {
     assert(_debugRunSanityCheck());
-    return '[GANTT_GEOMETRY] days=$dayCount slots=$slotCount width=${worldSize.width} height=${worldSize.height}';
+    return '[GANTT_GEOMETRY] days=$dayCount slots=$slotCount width=${worldSize.width} height=${worldSize.height} colWidth=$technicianColumnWidth';
   }
 
   /// Esegue la validazione e il sanity check delle invarianti geometriche.
@@ -85,13 +93,17 @@ class GanttCanvasGeometry {
 
   /// Funzione privata debug-only per verificare le invarianti geometriche.
   static bool _debugRunSanityCheck() {
-    const testGeo = GanttCanvasGeometry(dayCount: 10, slotCount: 5);
+    const testGeo = GanttCanvasGeometry(
+      dayCount: 10,
+      slotCount: 5,
+      technicianColumnWidth: 60.0,
+    );
 
-    // 1. cellRect(0, 0) con default è Rect.fromLTWH(0, 0, 40, 48)
+    // 1. cellRect(0, 0) con 60.0 è Rect.fromLTWH(0, 0, 60.0, 48.0)
     final rect00 = testGeo.cellRect(dayIndex: 0, slotIndex: 0);
     assert(
-      rect00 == const Rect.fromLTWH(0, 0, 40.0, 48.0),
-      'cellRect(0, 0) deve essere Rect.fromLTWH(0, 0, 40, 48)',
+      rect00 == const Rect.fromLTWH(0, 0, 60.0, 48.0),
+      'cellRect(0, 0) deve essere Rect.fromLTWH(0, 0, 60.0, 48.0)',
     );
 
     // 2. Indice negativo restituisce containsCell false
