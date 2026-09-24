@@ -1,9 +1,36 @@
 import 'dart:math' as math;
-import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 
 import 'gantt_canvas_constants.dart';
 import 'gantt_canvas_geometry.dart';
+
+/// Target di focus per la camera Canvas (coordinate layout immutabili).
+@immutable
+class GanttCanvasFocusTarget {
+  final int dayIndex;
+  final int slotIndex;
+
+  const GanttCanvasFocusTarget({
+    required this.dayIndex,
+    required this.slotIndex,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GanttCanvasFocusTarget &&
+          runtimeType == other.runtimeType &&
+          dayIndex == other.dayIndex &&
+          slotIndex == other.slotIndex;
+
+  @override
+  int get hashCode => Object.hash(dayIndex, slotIndex);
+
+  @override
+  String toString() =>
+      'GanttCanvasFocusTarget(day: $dayIndex, slot: $slotIndex)';
+}
 
 /// Rappresenta il sottoinsieme logico e spaziale attualmente visibile.
 class GanttCanvasVisibleRange {
@@ -22,11 +49,11 @@ class GanttCanvasVisibleRange {
   });
 
   const GanttCanvasVisibleRange.empty()
-      : worldRect = Rect.zero,
-        firstDay = -1,
-        lastDayInclusive = -1,
-        firstSlot = -1,
-        lastSlotInclusive = -1;
+    : worldRect = Rect.zero,
+      firstDay = -1,
+      lastDayInclusive = -1,
+      firstSlot = -1,
+      lastSlotInclusive = -1;
 
   bool get isEmpty =>
       firstDay < 0 ||
@@ -62,8 +89,10 @@ abstract final class GanttCanvasViewportCalculator {
     }
 
     final Rect viewportRect = Offset.zero & viewportSize;
-    final Rect worldRect =
-        MatrixUtils.transformRect(invertedTransform, viewportRect);
+    final Rect worldRect = MatrixUtils.transformRect(
+      invertedTransform,
+      viewportRect,
+    );
 
     int firstDay = (worldRect.top / geometry.dayRowHeight).floor();
     int lastDay = (worldRect.bottom / geometry.dayRowHeight).floor();

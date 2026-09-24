@@ -4,6 +4,9 @@ import 'gantt_canvas_constants.dart';
 import 'gantt_canvas_geometry.dart';
 import 'gantt_canvas_viewport.dart';
 
+/// Tipo di zona non lavorativa per il calendario del Gantt.
+enum GanttCanvasDayType { weekend, companyClosure }
+
 /// Painter Canvas per la griglia di base del Gantt.
 ///
 /// Responsabile esclusivamente del rendering di sfondo e linee guida:
@@ -18,6 +21,7 @@ class GanttCanvasGridPainter extends CustomPainter {
   final GanttCanvasVisibleRange visibleRange;
   final ColorScheme colorScheme;
   final Set<int> monthSeparatorRows;
+  final Map<int, GanttCanvasDayType> nonWorkingDays;
 
   // Oggetti Paint riutilizzabili per evitare allocazioni ad ogni frame.
   final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
@@ -33,6 +37,7 @@ class GanttCanvasGridPainter extends CustomPainter {
     required this.visibleRange,
     required this.colorScheme,
     required this.monthSeparatorRows,
+    this.nonWorkingDays = const {},
   }) : assert(
          monthSeparatorRows.every((r) => r >= 0),
          'Tutti gli indici di monthSeparatorRows devono essere >= 0',
@@ -41,6 +46,11 @@ class GanttCanvasGridPainter extends CustomPainter {
          geometry.dayCount == 0 ||
              monthSeparatorRows.every((r) => r < geometry.dayCount),
          'Gli indici di monthSeparatorRows non devono superare geometry.dayCount - 1',
+       ),
+       assert(
+         geometry.dayCount == 0 ||
+             nonWorkingDays.keys.every((d) => d >= 0 && d < geometry.dayCount),
+         'Gli indici di nonWorkingDays devono essere compresi tra 0 e geometry.dayCount - 1',
        );
 
   @override
@@ -84,10 +94,45 @@ class GanttCanvasGridPainter extends CustomPainter {
     }
 
     // Layer 1 — Zone non lavorative: rettangoli per weekend/chiusure
-    // TODO: Il painter riceve attualmente solo geometria pura e visibleRange.
-    // Il rendering specifico delle zone non lavorative (weekend/chiusure aziendali)
-    // verrà integrato quando le informazioni di calendario/modificatori
-    // saranno rese disponibili al painter.
+    if (nonWorkingDays.isNotEmpty) {
+      // Parità intenzionale con il tema legacy:
+      // - weekendBg legacy è #E2E8F0; in AppTheme surfaceContainerHighest è #E1E2E4.
+      // - companyClose legacy è #CBD5E1; viene reso visivamente più marcato tramite lerp
+      //   con onSurface, garantendo che la chiusura aziendale prevalga visivamente sul weekend
+      //   e preservando la leggibilità della linea di griglia (Layer 2).
+      final Color weekendColor = colorScheme.surfaceContainerHighest;
+      final Color companyClosureColor = Color.lerp(
+        colorScheme.surfaceContainerHighest,
+        colorScheme.onSurface,
+        0.10,
+      )!;
+
+      for (
+        int day = visibleRange.firstDay;
+        day <= visibleRange.lastDayInclusive;
+        day++
+      ) {
+        final status = nonWorkingDays[day];
+        if (status == null) continue;
+
+        final double top = day * geometry.dayRowHeight;
+        final Rect dayRect = Rect.fromLTWH(
+          startX,
+          top,
+          endX - startX,
+          geometry.dayRowHeight,
+        );
+
+        // Chiusura aziendale prevale visivamente sul weekend
+        if (status == GanttCanvasDayType.companyClosure) {
+          _fillPaint.color = companyClosureColor;
+          canvas.drawRect(dayRect, _fillPaint);
+        } else if (status == GanttCanvasDayType.weekend) {
+          _fillPaint.color = weekendColor;
+          canvas.drawRect(dayRect, _fillPaint);
+        }
+      }
+    }
 
     // Layer 2 — Griglia: linee orizzontali sottili
     _gridLinePaint.color = colorScheme.onSurface.withValues(alpha: 0.08);
@@ -128,7 +173,8 @@ class GanttCanvasGridPainter extends CustomPainter {
     return oldDelegate.geometry != geometry ||
         oldDelegate.visibleRange != visibleRange ||
         oldDelegate.colorScheme != colorScheme ||
-        !_areSetsEqual(oldDelegate.monthSeparatorRows, monthSeparatorRows);
+        !_areSetsEqual(oldDelegate.monthSeparatorRows, monthSeparatorRows) ||
+        !_areMapsEqual(oldDelegate.nonWorkingDays, nonWorkingDays);
   }
 
   static bool _areSetsEqual(Set<int> a, Set<int> b) {
@@ -137,9 +183,21 @@ class GanttCanvasGridPainter extends CustomPainter {
     return a.containsAll(b);
   }
 
+  static bool _areMapsEqual(
+    Map<int, GanttCanvasDayType> a,
+    Map<int, GanttCanvasDayType> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
   /// Restituisce un riassunto diagnostico del range visibile disegnato.
   String debugSummary() {
-    return '[GANTT_GRID_PAINTER] days=${visibleRange.firstDay}..${visibleRange.lastDayInclusive} slots=${visibleRange.firstSlot}..${visibleRange.lastSlotInclusive} monthSeparators=${monthSeparatorRows.length}';
+    return '[GANTT_GRID_PAINTER] days=${visibleRange.firstDay}..${visibleRange.lastDayInclusive} slots=${visibleRange.firstSlot}..${visibleRange.lastSlotInclusive} monthSeparators=${monthSeparatorRows.length} nonWorkingDays=${nonWorkingDays.length}';
   }
 
   /// Esegue la validazione e il sanity check delle invarianti del painter.
@@ -168,7 +226,7 @@ class GanttCanvasGridPainter extends CustomPainter {
     );
     assert(
       painterMultiple.debugSummary() ==
-          '[GANTT_GRID_PAINTER] days=0..9 slots=0..4 monthSeparators=2',
+          '[GANTT_GRID_PAINTER] days=0..9 slots=0..4 monthSeparators=2 nonWorkingDays=0',
       'debugSummary() non corrisponde al formato atteso con più separatori',
     );
 
@@ -181,7 +239,7 @@ class GanttCanvasGridPainter extends CustomPainter {
     );
     assert(
       painterEmpty.debugSummary() ==
-          '[GANTT_GRID_PAINTER] days=0..9 slots=0..4 monthSeparators=0',
+          '[GANTT_GRID_PAINTER] days=0..9 slots=0..4 monthSeparators=0 nonWorkingDays=0',
       'debugSummary() non corrisponde al formato atteso con collection vuota',
     );
 
@@ -207,6 +265,43 @@ class GanttCanvasGridPainter extends CustomPainter {
     assert(
       painterMultiple.shouldRepaint(painterDifferentContent),
       'shouldRepaint deve restituire true per set con contenuto diverso',
+    );
+
+    // 5. Sanity check con nonWorkingDays e shouldRepaint
+    final painterWithNonWorking = GanttCanvasGridPainter(
+      geometry: geometry,
+      visibleRange: range,
+      colorScheme: const ColorScheme.light(),
+      monthSeparatorRows: const {3, 7},
+      nonWorkingDays: const {
+        5: GanttCanvasDayType.weekend,
+        6: GanttCanvasDayType.weekend,
+        8: GanttCanvasDayType.companyClosure,
+      },
+    );
+    assert(
+      painterWithNonWorking.debugSummary() ==
+          '[GANTT_GRID_PAINTER] days=0..9 slots=0..4 monthSeparators=2 nonWorkingDays=3',
+      'debugSummary() non corrisponde al formato atteso con nonWorkingDays',
+    );
+    assert(
+      painterMultiple.shouldRepaint(painterWithNonWorking),
+      'shouldRepaint deve rilevare modifiche in nonWorkingDays',
+    );
+    final painterSameNonWorking = GanttCanvasGridPainter(
+      geometry: geometry,
+      visibleRange: range,
+      colorScheme: const ColorScheme.light(),
+      monthSeparatorRows: const {3, 7},
+      nonWorkingDays: {
+        5: GanttCanvasDayType.weekend,
+        6: GanttCanvasDayType.weekend,
+        8: GanttCanvasDayType.companyClosure,
+      },
+    );
+    assert(
+      !painterWithNonWorking.shouldRepaint(painterSameNonWorking),
+      'shouldRepaint deve essere false per nonWorkingDays con lo stesso contenuto',
     );
 
     return true;

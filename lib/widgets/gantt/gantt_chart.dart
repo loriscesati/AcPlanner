@@ -8,6 +8,7 @@ import '../../core/keys.dart';
 import '../../state/solver_state.dart';
 import '../../state/data_state.dart';
 import '../../state/app_config_state.dart';
+import '../../state/layout_state.dart';
 import 'gantt_layout_engine.dart';
 import '../dialogs/resource_management_dialog.dart';
 import 'gantt_zoom_controls.dart';
@@ -34,7 +35,7 @@ class GanttChart extends StatefulWidget {
 }
 
 class _GanttChartState extends State<GanttChart> {
-  static const bool _useCanvasGantt = false;
+  static const bool _useCanvasGantt = true;
 
   late final ScrollController _verticalController = ScrollController();
   late final ScrollController _horizontalController = ScrollController();
@@ -56,11 +57,31 @@ class _GanttChartState extends State<GanttChart> {
   int? _lastTapRow;
   int? _lastTapCol;
 
+  OverlayEntry? _canvasTooltipEntry;
+  ({int day, int slot})? _currentCanvasHoverCell;
+  int? _currentCanvasHoverDateIndex;
+  List<GanttCanvasDateRow> _canvasDateRows = const [];
+
+  String? _lastFocusedTaskId;
+  GanttCanvasFocusTarget? _canvasFocusTarget;
+
   late GanttLayoutResult _currentLayout;
+
+  void _removeCanvasTooltip() {
+    _canvasTooltipEntry?.remove();
+    _canvasTooltipEntry?.dispose();
+    _canvasTooltipEntry = null;
+  }
 
   @override
   void initState() {
     super.initState();
+    assert(() {
+      if (_useCanvasGantt) {
+        debugPrint('[GANTT_CANVAS] enabled=true renderer=canvas-default');
+      }
+      return true;
+    }());
     _visibleColumns =
         widget.layout.totalCols; // Default zoom showing all columns
     _currentLayout = widget.layout;
@@ -71,11 +92,19 @@ class _GanttChartState extends State<GanttChart> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.layout != widget.layout) {
       _currentLayout = widget.layout;
+      _removeCanvasTooltip();
+      _currentCanvasHoverCell = null;
+      _currentCanvasHoverDateIndex = null;
+      _lastFocusedTaskId = null;
+      _canvasFocusTarget = null;
     }
   }
 
   @override
   void dispose() {
+    _removeCanvasTooltip();
+    _currentCanvasHoverCell = null;
+    _currentCanvasHoverDateIndex = null;
     _focusNode.dispose();
     _verticalController.dispose();
     _horizontalController.dispose();
@@ -248,6 +277,439 @@ class _GanttChartState extends State<GanttChart> {
     }
   }
 
+  /// Gestisce il click in modalità swap (condiviso tra TableView legacy e Canvas).
+  ///
+  /// Restituisce `true` se la modalità swap era attiva e il click è stato gestito
+  /// (eseguendo lo swap o annullando la modalità), `false` altrimenti.
+  bool _handleSwapClick(GanttCellLayout? cell, {bool isCanvas = false}) {
+    final solver = context.read<SolverState>();
+    final currentSwapSource = solver.swapSource;
+    if (currentSwapSource == null) {
+      return false;
+    }
+
+    final bool isTaskCell =
+        cell != null && cell.type == GanttCellType.task && cell.taskId != null;
+
+    final targetTask = isTaskCell
+        ? context.read<DataState>().tasks.firstWhereOrNull(
+            (taskModel) => taskModel.id == cell.taskId,
+          )
+        : null;
+
+    final String action;
+    final config = context.read<AppConfigState>();
+
+    if (targetTask != null) {
+      if (targetTask.id == currentSwapSource.id) {
+        action = 'cancel_same';
+      } else {
+        final sourceVec = currentSwapSource.calculateRequiredWorkforceVector(
+          hMax: config.hMax,
+          overtimeLimit: config.overtimeLimit,
+        );
+        final targetVec = targetTask.calculateRequiredWorkforceVector(
+          hMax: config.hMax,
+          overtimeLimit: config.overtimeLimit,
+        );
+        final bool isTargetCompatible = _areVectorsCompatible(
+          sourceVec,
+          targetVec,
+        );
+        action = isTargetCompatible ? 'execute' : 'cancel_incompatible';
+      }
+    } else {
+      action = 'cancel_empty';
+    }
+
+    if (isCanvas) {
+      assert(() {
+        debugPrint(
+          '[GANTT_CANVAS_SWAP] source=${currentSwapSource.id} target=${targetTask?.id} action=$action',
+        );
+        return true;
+      }());
+    }
+
+    if (action == 'execute') {
+      final swapped = solver.executeSwap(
+        targetTask!,
+        config,
+        context.read<DataState>(),
+      );
+      if (swapped) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            updateGanttView();
+          }
+        });
+        AppLogger.info(
+          'GANTT',
+          '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
+        );
+        AppNotification.showSuccess(
+          context,
+          'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
+          duration: const Duration(seconds: 3),
+        );
+      }
+    } else {
+      _cancelSwapMode();
+    }
+
+    return true;
+  }
+
+  /// Gestisce il tap sinistro proveniente dal Gantt Canvas riusando la logica di selezione esistente.
+  void _handleCanvasCellTap(int dayIndex, int slotIndex, bool isAltPressed) {
+    _removeCanvasTooltip();
+    _currentCanvasHoverCell = null;
+    if (!_focusNode.hasFocus) {
+      _focusNode.requestFocus();
+    }
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) return;
+    final dayLayout = _currentLayout.days[dayIndex];
+    final cell = _getCellAt(dayLayout, slotIndex);
+
+    // 1. Intercetta Swap Mode prima della normale selezione
+    if (_handleSwapClick(cell, isCanvas: true)) {
+      return;
+    }
+
+    final bool isTaskCell =
+        cell != null && cell.type == GanttCellType.task && cell.taskId != null;
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_HIT] day=$dayIndex slot=$slotIndex alt=$isAltPressed task=${isTaskCell ? cell.taskId : null}',
+      );
+      return true;
+    }());
+
+    if (isTaskCell) {
+      context.read<SolverState>().setSelectedTask(cell.taskId!);
+      if (isAltPressed) {
+        _selectBlockCross(dayIndex + 1, slotIndex);
+      } else {
+        _selectCell(cell.taskId!, dayLayout.date, slotIndex);
+      }
+    } else {
+      _clearSelection();
+    }
+  }
+
+  /// Gestisce il doppio click proveniente dal Gantt Canvas riusando la logica di selezione del blocco del giorno
+  /// e aprendo l'EndDrawer come nel ramo legacy.
+  void _handleCanvasCellDoubleTap(int dayIndex, int slotIndex) {
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) return;
+    final dayLayout = _currentLayout.days[dayIndex];
+    final cell = _getCellAt(dayLayout, slotIndex);
+
+    final bool isTaskCell =
+        cell != null && cell.type == GanttCellType.task && cell.taskId != null;
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_DOUBLE_TAP] day=$dayIndex slot=$slotIndex task=${isTaskCell ? cell.taskId : null} drawer=$isTaskCell',
+      );
+      return true;
+    }());
+
+    if (isTaskCell) {
+      context.read<SolverState>().setSelectedTask(cell.taskId!);
+      _selectBlockDay(cell.taskId!, dayLayout.date);
+      scaffoldKey.currentState?.openEndDrawer();
+    } else {
+      _clearSelection();
+    }
+  }
+
+  /// Gestisce il doppio click proveniente dalla sidebar date del Gantt Canvas
+  /// aprendo il ResourceManagementDialog per la data corrispondente, esattamente
+  /// come nel ramo legacy.
+  void _handleCanvasDateDoubleTap(int dayIndex) {
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
+      assert(() {
+        debugPrint('[GANTT_CANVAS_DATE_DBLCLICK] invalid_day=$dayIndex');
+        return true;
+      }());
+      return;
+    }
+
+    assert(() {
+      assert(dayIndex >= 0);
+      assert(dayIndex < _currentLayout.days.length);
+      return true;
+    }());
+
+    final date = _currentLayout.days[dayIndex].date;
+    final formattedDate =
+        '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_DATE_DBLCLICK] day=$dayIndex date=$formattedDate opened=true',
+      );
+      return true;
+    }());
+
+    _showUnavailabilityDialog(date);
+  }
+
+  /// Gestisce il click destro proveniente dal Gantt Canvas riusando il menu contestuale legacy
+  /// e il dialog di indisponibilità/gestione risorse per celle non-task.
+  void _handleCanvasCellSecondaryTap(
+    int dayIndex,
+    int slotIndex,
+    Offset globalPosition,
+  ) {
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) return;
+    final dayLayout = _currentLayout.days[dayIndex];
+    final cell = _getCellAt(dayLayout, slotIndex);
+
+    final bool isTaskCell =
+        cell != null && cell.type == GanttCellType.task && cell.taskId != null;
+
+    final String action;
+    if (isTaskCell) {
+      action = 'menu';
+    } else if (cell == null || cell.type == GanttCellType.nullSlot) {
+      action = 'unavailability';
+    } else {
+      // Cella speciale (es. chiusura, weekend, ecc.)
+      final date = dayLayout.date;
+      final isWeekend = date.weekday >= 6;
+      final data = context.read<DataState>();
+      final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
+      final hasOvertime = mod?.straordinario != null;
+      final isClosed = mod?.chiusuraAziendale ?? false;
+
+      final bool isRestrictedDay = isWeekend || isClosed;
+      final int numWorkingTechs = hasOvertime
+          ? mod!.straordinario!.numTecnici
+          : 0;
+      final bool isCellExcluded =
+          isRestrictedDay && (!hasOvertime || slotIndex >= numWorkingTechs);
+
+      action = isCellExcluded ? 'unavailability' : 'ignored';
+    }
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_SECONDARY_TAP] day=$dayIndex slot=$slotIndex task=${isTaskCell ? cell.taskId : null} action=$action',
+      );
+      return true;
+    }());
+
+    if (action == 'menu') {
+      _showTaskContextMenu(
+        context,
+        globalPosition,
+        cell!.taskId!,
+        dayLayout.date,
+      );
+    } else if (action == 'unavailability') {
+      _showUnavailabilityDialog(dayLayout.date);
+    }
+  }
+
+  void _showCanvasTooltip(String text, Offset globalPosition) {
+    if (!mounted) return;
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    _canvasTooltipEntry = OverlayEntry(
+      builder: (context) {
+        final screenSize = MediaQuery.sizeOf(context);
+        double left = globalPosition.dx + 12.0;
+        double top = globalPosition.dy + 16.0;
+        if (left + 160.0 > screenSize.width) {
+          left = math.max(8.0, globalPosition.dx - 170.0);
+        }
+        if (top + 40.0 > screenSize.height) {
+          top = math.max(8.0, globalPosition.dy - 36.0);
+        }
+
+        return Positioned(
+          left: left,
+          top: top,
+          child: IgnorePointer(
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8.0,
+                  vertical: 4.0,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B).withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(4.0),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.15),
+                      blurRadius: 4.0,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Text(
+                  text,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.0,
+                    fontFamily: 'Outfit',
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    overlay.insert(_canvasTooltipEntry!);
+  }
+
+  void _handleCanvasHover(
+    int? dayIndex,
+    int? slotIndex,
+    Offset globalPosition,
+  ) {
+    if (dayIndex == null || slotIndex == null) {
+      if (_currentCanvasHoverCell != null) {
+        _currentCanvasHoverCell = null;
+        _removeCanvasTooltip();
+        assert(() {
+          debugPrint(
+            '[GANTT_CANVAS_HOVER] day=null slot=null kind=empty tooltip=false',
+          );
+          return true;
+        }());
+      }
+      return;
+    }
+
+    if (_currentCanvasHoverCell?.day == dayIndex &&
+        _currentCanvasHoverCell?.slot == slotIndex) {
+      return;
+    }
+
+    _currentCanvasHoverDateIndex = null;
+    _currentCanvasHoverCell = (day: dayIndex, slot: slotIndex);
+    _removeCanvasTooltip();
+
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
+      assert(() {
+        debugPrint(
+          '[GANTT_CANVAS_HOVER] day=$dayIndex slot=$slotIndex kind=empty tooltip=false',
+        );
+        return true;
+      }());
+      return;
+    }
+
+    final dayLayout = _currentLayout.days[dayIndex];
+    final cell = _getCellAt(dayLayout, slotIndex);
+
+    final String kind;
+    final String? tooltipText;
+
+    if (cell == null || cell.type == GanttCellType.nullSlot) {
+      kind = 'empty';
+      tooltipText = null;
+    } else if (cell.type == GanttCellType.error ||
+        (cell.errorMsg != null && cell.errorMsg!.isNotEmpty)) {
+      kind = 'error';
+      tooltipText = cell.errorMsg ?? 'Inconsistenza rilevata';
+    } else if (cell.type == GanttCellType.holiday ||
+        cell.type == GanttCellType.absence ||
+        cell.type == GanttCellType.demo ||
+        cell.type == GanttCellType.companyClose) {
+      kind = 'special';
+      tooltipText = (cell.absenceLabel != null && cell.absenceLabel!.isNotEmpty)
+          ? cell.absenceLabel!
+          : cell.type.name.toUpperCase();
+    } else if (cell.type == GanttCellType.task && cell.taskId != null) {
+      kind = 'task';
+      tooltipText = null;
+    } else {
+      kind = 'empty';
+      tooltipText = null;
+    }
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_HOVER] day=$dayIndex slot=$slotIndex kind=$kind tooltip=${tooltipText != null}',
+      );
+      return true;
+    }());
+
+    if (tooltipText != null) {
+      _showCanvasTooltip(tooltipText, globalPosition);
+    }
+  }
+
+  void _handleCanvasDateHover(int? dayIndex, Offset globalPosition) {
+    if (dayIndex == null) {
+      if (_currentCanvasHoverDateIndex != null) {
+        _currentCanvasHoverDateIndex = null;
+        _removeCanvasTooltip();
+        assert(() {
+          debugPrint('[GANTT_CANVAS_DATE_HOVER] day=null tooltip=false');
+          return true;
+        }());
+      }
+      return;
+    }
+
+    if (_currentCanvasHoverDateIndex == dayIndex) {
+      return;
+    }
+
+    _currentCanvasHoverCell = null;
+    _currentCanvasHoverDateIndex = dayIndex;
+    _removeCanvasTooltip();
+
+    if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
+      assert(() {
+        debugPrint('[GANTT_CANVAS_DATE_HOVER] day=$dayIndex tooltip=false');
+        return true;
+      }());
+      return;
+    }
+
+    assert(() {
+      assert(dayIndex >= 0);
+      assert(dayIndex < _currentLayout.days.length);
+      assert(dayIndex < _canvasDateRows.length);
+      final rDate = _canvasDateRows[dayIndex].date;
+      final lDate = _currentLayout.days[dayIndex].date;
+      assert(
+        rDate.year == lDate.year &&
+            rDate.month == lDate.month &&
+            rDate.day == lDate.day,
+      );
+      return true;
+    }());
+
+    final row = _canvasDateRows[dayIndex];
+    final String? tooltipText =
+        (row.tooltipText != null && row.tooltipText!.isNotEmpty)
+        ? row.tooltipText
+        : null;
+
+    assert(() {
+      debugPrint(
+        '[GANTT_CANVAS_DATE_HOVER] day=$dayIndex tooltip=${tooltipText != null}',
+      );
+      return true;
+    }());
+
+    if (tooltipText != null) {
+      _showCanvasTooltip(tooltipText, globalPosition);
+    }
+  }
+
   void _handleZoomIn() {
     if (_visibleColumns > 2) {
       setState(() => _visibleColumns--);
@@ -270,9 +732,73 @@ class _GanttChartState extends State<GanttChart> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_useCanvasGantt) {
+      _removeCanvasTooltip();
+      _currentCanvasHoverCell = null;
+    }
     final selectedTaskId = context.select<SolverState, String?>(
       (solverState) => solverState.selectedTaskId,
     );
+
+    if (selectedTaskId != _lastFocusedTaskId) {
+      _lastFocusedTaskId = selectedTaskId;
+      if (selectedTaskId != null) {
+        int? targetDayIndex;
+        int? targetSlotIndex;
+        for (int d = 0; d < _currentLayout.days.length; d++) {
+          final day = _currentLayout.days[d];
+          for (final cell in day.cells) {
+            if (cell.type == GanttCellType.task &&
+                cell.taskId == selectedTaskId) {
+              targetDayIndex = d;
+              targetSlotIndex = cell.colIndex;
+              break;
+            }
+          }
+          if (targetDayIndex != null) break;
+        }
+
+        if (targetDayIndex != null && targetSlotIndex != null) {
+          assert(() {
+            assert(targetDayIndex! >= 0);
+            assert(targetSlotIndex! >= 0);
+            assert(targetDayIndex! < _currentLayout.days.length);
+            assert(targetSlotIndex! < _currentLayout.totalCols);
+            return true;
+          }());
+          if (_useCanvasGantt) {
+            _canvasFocusTarget = GanttCanvasFocusTarget(
+              dayIndex: targetDayIndex,
+              slotIndex: targetSlotIndex,
+            );
+            assert(() {
+              debugPrint(
+                '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=true',
+              );
+              return true;
+            }());
+          } else {
+            _canvasFocusTarget = null;
+            assert(() {
+              debugPrint(
+                '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=false',
+              );
+              return true;
+            }());
+          }
+        } else {
+          _canvasFocusTarget = null;
+          assert(() {
+            debugPrint(
+              '[GANTT_CANVAS_FOCUS] task=$selectedTaskId unmapped=true',
+            );
+            return true;
+          }());
+        }
+      } else {
+        _canvasFocusTarget = null;
+      }
+    }
     final swapSource = context.select<SolverState, TaskModel?>(
       (solverState) => solverState.swapSource,
     );
@@ -284,6 +810,12 @@ class _GanttChartState extends State<GanttChart> {
       (dataState) => dataState.tasks,
     );
     final config = context.watch<AppConfigState>();
+    final calendarViewMode = context.select<LayoutState, GanttCalendarViewMode>(
+      (layoutState) => layoutState.calendarViewMode,
+    );
+    final schedule = context.select<SolverState, List<ScheduleEntry>?>(
+      (solverState) => solverState.schedule,
+    );
     final swapCompatibleIds = swapSource != null
         ? _computeCompatibleIds(
             swapSource,
@@ -317,10 +849,97 @@ class _GanttChartState extends State<GanttChart> {
           }
         }
 
+        final dataState = context.read<DataState>();
+        final Map<int, GanttCanvasDayType> nonWorkingDays =
+            <int, GanttCanvasDayType>{};
+        final List<GanttCanvasDateRow> dateRows = <GanttCanvasDateRow>[];
+        for (
+          int dayIndex = 0;
+          dayIndex < _currentLayout.days.length;
+          dayIndex++
+        ) {
+          final day = _currentLayout.days[dayIndex];
+          final normalizedDate = DateTime(
+            day.date.year,
+            day.date.month,
+            day.date.day,
+          );
+          final bool isWeekend = day.date.weekday >= DateTime.saturday;
+          final bool isCompanyClosure =
+              day.cells.any(
+                (cell) => cell.type == GanttCellType.companyClose,
+              ) ||
+              (dataState.modifiers[normalizedDate]?.chiusuraAziendale ?? false);
+
+          dateRows.add(
+            _buildCalendarDayPresentation(
+              date: day.date,
+              rowIndex: dayIndex,
+              isWeekend: isWeekend,
+              isCompanyClosure: isCompanyClosure,
+              modifiers: modifiers,
+              config: config,
+              schedule: schedule,
+              viewMode: calendarViewMode,
+              colorScheme: Theme.of(context).colorScheme,
+            ),
+          );
+
+          if (isCompanyClosure) {
+            nonWorkingDays[dayIndex] = GanttCanvasDayType.companyClosure;
+          } else if (isWeekend) {
+            nonWorkingDays[dayIndex] = GanttCanvasDayType.weekend;
+          }
+        }
+
+        assert(() {
+          assert(
+            dateRows.length == _currentLayout.days.length,
+            'Canvas date rows length mismatch',
+          );
+          for (int i = 0; i < dateRows.length; i++) {
+            final rDate = dateRows[i].date;
+            final lDate = _currentLayout.days[i].date;
+            assert(
+              rDate.year == lDate.year &&
+                  rDate.month == lDate.month &&
+                  rDate.day == lDate.day,
+              'Canvas date row date mismatch at index $i: $rDate vs $lDate',
+            );
+          }
+          final modeStr = switch (calendarViewMode) {
+            GanttCalendarViewMode.none => 'normal',
+            GanttCalendarViewMode.saturation => 'saturation',
+            GanttCalendarViewMode.vans => 'vans',
+          };
+          final coloredCount = dateRows.where((r) {
+            if (calendarViewMode == GanttCalendarViewMode.none) return false;
+            final bg = r.heatmapBackgroundColor;
+            if (bg == null) return false;
+            return bg != const Color(0xFFEEEEEE) &&
+                bg != const Color(0xFFF8F8F8) &&
+                bg != Colors.white;
+          }).length;
+          final labelsCount = dateRows
+              .where(
+                (r) =>
+                    r.secondaryLabel != null && r.secondaryLabel!.contains('('),
+              )
+              .length;
+          debugPrint(
+            '[GANTT_CANVAS_HEATMAP] mode=$modeStr days=${dateRows.length} colored=$coloredCount labels=$labelsCount',
+          );
+          return true;
+        }());
+
+        _canvasDateRows = dateRows;
+
         assert(() {
           final mode = _useCanvasGantt ? 'canvas' : 'legacy';
+          const bool tasksLayer = true;
+          const bool chrome = true;
           debugPrint(
-            '[GANTT_RENDERER] mode=$mode days=${_currentLayout.days.length} slots=${_currentLayout.totalCols} colWidth=$colWidth',
+            '[GANTT_RENDERER] mode=$mode days=${_currentLayout.days.length} slots=${_currentLayout.totalCols} colWidth=$colWidth nonWorkingDays=${nonWorkingDays.length} dateRows=${dateRows.length} tasksLayer=$tasksLayer chrome=$chrome selectedCells=${_selectedCells.length} lockedTasks=${lockedTaskIds.length}',
           );
           return true;
         }());
@@ -360,8 +979,17 @@ class _GanttChartState extends State<GanttChart> {
           onKeyEvent: (node, event) {
             if (event is KeyDownEvent &&
                 event.logicalKey == LogicalKeyboardKey.escape) {
-              _cancelSwapMode();
-              return KeyEventResult.handled;
+              final currentSwapSource = context.read<SolverState>().swapSource;
+              if (currentSwapSource != null) {
+                assert(() {
+                  debugPrint(
+                    '[GANTT_CANVAS_ESCAPE] swap_cancelled=true source=${currentSwapSource.id}',
+                  );
+                  return true;
+                }());
+                _cancelSwapMode();
+                return KeyEventResult.handled;
+              }
             }
             return KeyEventResult.ignored;
           },
@@ -386,6 +1014,22 @@ class _GanttChartState extends State<GanttChart> {
                             technicianColumnWidth: colWidth,
                             monthSeparatorRows: monthSeparatorRows,
                             colorScheme: Theme.of(context).colorScheme,
+                            nonWorkingDays: nonWorkingDays,
+                            dateRows: dateRows,
+                            layout: _currentLayout,
+                            selectedTaskId: selectedTaskId,
+                            selectedCells: _selectedCells,
+                            swapSourceTaskId: swapSource?.id,
+                            swapCompatibleIds: swapCompatibleIds,
+                            lockedTaskIds: lockedTaskIds,
+                            focusTarget: _canvasFocusTarget,
+                            onCanvasCellTap: _handleCanvasCellTap,
+                            onCanvasCellDoubleTap: _handleCanvasCellDoubleTap,
+                            onCanvasCellSecondaryTap:
+                                _handleCanvasCellSecondaryTap,
+                            onCanvasHover: _handleCanvasHover,
+                            onDateDoubleTap: _handleCanvasDateDoubleTap,
+                            onDateHover: _handleCanvasDateHover,
                           ),
                         )
                       else ...[
@@ -621,83 +1265,8 @@ class _GanttChartState extends State<GanttChart> {
 
                                     // --- SWAP MODE: intercetta click sinistro prima della selezione normale ---
                                     if (isPrimaryClick) {
-                                      final solver = context
-                                          .read<SolverState>();
-                                      if (solver.swapSource != null) {
-                                        final currentSwapSource =
-                                            solver.swapSource!;
-                                        if (isTaskCell) {
-                                          // Trova il TaskModel del target
-                                          final targetTask = context
-                                              .read<DataState>()
-                                              .tasks
-                                              .firstWhereOrNull(
-                                                (taskModel) =>
-                                                    taskModel.id == cell.taskId,
-                                              );
-                                          bool isTargetCompatible = false;
-                                          if (targetTask != null) {
-                                            final config = context
-                                                .read<AppConfigState>();
-                                            final sourceVec = currentSwapSource
-                                                .calculateRequiredWorkforceVector(
-                                                  hMax: config.hMax,
-                                                  overtimeLimit:
-                                                      config.overtimeLimit,
-                                                );
-                                            final targetVec = targetTask
-                                                .calculateRequiredWorkforceVector(
-                                                  hMax: config.hMax,
-                                                  overtimeLimit:
-                                                      config.overtimeLimit,
-                                                );
-                                            isTargetCompatible =
-                                                _areVectorsCompatible(
-                                                  sourceVec,
-                                                  targetVec,
-                                                ) &&
-                                                currentSwapSource.id !=
-                                                    targetTask.id;
-                                          }
-
-                                          if (isTargetCompatible &&
-                                              targetTask != null) {
-                                            // Esegui lo swap!
-                                            final swapped = solver.executeSwap(
-                                              targetTask,
-                                              config,
-                                              context.read<DataState>(),
-                                            );
-                                            if (swapped) {
-                                              WidgetsBinding.instance
-                                                  .addPostFrameCallback((_) {
-                                                    if (mounted) {
-                                                      updateGanttView();
-                                                    }
-                                                  });
-                                              AppLogger.info(
-                                                'GANTT',
-                                                '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
-                                              );
-                                              AppNotification.showSuccess(
-                                                context,
-                                                'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
-                                                duration: const Duration(
-                                                  seconds: 3,
-                                                ),
-                                              );
-                                            }
-                                            return;
-                                          } else {
-                                            // Task non compatibile o stesso task: annulla swap mode
-                                            _cancelSwapMode();
-                                            return;
-                                          }
-                                        } else {
-                                          // Click su cella vuota: annulla swap mode
-                                          _cancelSwapMode();
-                                          return;
-                                        }
+                                      if (_handleSwapClick(cell)) {
+                                        return;
                                       }
                                     }
 
@@ -884,6 +1453,175 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
+  static double _getPersonnelCapacity(
+    DateTime targetDate,
+    Map<DateTime, DayCapacityModifiers> modifiers,
+    AppConfigState config,
+  ) {
+    final normalized = DateTime(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+    );
+    final mod = modifiers[normalized];
+    if (mod?.straordinario != null) {
+      return mod!.straordinario!.numTecnici.toDouble();
+    }
+    if (targetDate.weekday == DateTime.sunday) return 0.0;
+    if (mod != null && mod.chiusuraAziendale) return 0.0;
+    if (targetDate.weekday == DateTime.saturday) return 0.0;
+
+    final int effectiveNMax =
+        (config.nMax - (mod?.tecnicoIndisponibile ?? 0) - (mod?.demo ?? 0))
+            .clamp(0, config.nMax);
+    return effectiveNMax.toDouble();
+  }
+
+  static double _getScheduledPersonnel(
+    DateTime targetDate,
+    List<ScheduleEntry>? schedule,
+  ) {
+    if (schedule == null) return 0.0;
+    final normalized = DateTime(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+    );
+    return schedule
+        .where(
+          (e) => DateTime(e.date.year, e.date.month, e.date.day) == normalized,
+        )
+        .length
+        .toDouble();
+  }
+
+  static double _getScheduledVans(
+    DateTime targetDate,
+    List<ScheduleEntry>? schedule,
+  ) {
+    if (schedule == null) return 0.0;
+    final normalized = DateTime(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+    );
+    final dayEntries = schedule
+        .where(
+          (e) => DateTime(e.date.year, e.date.month, e.date.day) == normalized,
+        )
+        .toList();
+
+    final Map<String, int> techsPerTask = {};
+    for (final entry in dayEntries) {
+      if (entry.taskId.isEmpty || entry.taskId == '__idle__') continue;
+      techsPerTask[entry.taskId] = (techsPerTask[entry.taskId] ?? 0) + 1;
+    }
+
+    int totalVans = 0;
+    techsPerTask.forEach((taskId, techsCount) {
+      totalVans += (techsCount + 2) ~/ 3;
+    });
+
+    return totalVans.toDouble();
+  }
+
+  static double _getVansCapacity(
+    DateTime targetDate,
+    Map<DateTime, DayCapacityModifiers> modifiers,
+    AppConfigState config,
+  ) {
+    final normalized = DateTime(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+    );
+    final mod = modifiers[normalized];
+    final demoCount = mod?.demo ?? 0;
+    final meccanicoCount = mod?.meccanico ?? 0;
+    return (config.vansCount - demoCount - meccanicoCount)
+        .clamp(0, config.vansCount)
+        .toDouble();
+  }
+
+  static GanttCanvasDateRow _buildCalendarDayPresentation({
+    required DateTime date,
+    required int rowIndex,
+    required bool isWeekend,
+    required bool isCompanyClosure,
+    required Map<DateTime, DayCapacityModifiers> modifiers,
+    required AppConfigState config,
+    required List<ScheduleEntry>? schedule,
+    required GanttCalendarViewMode viewMode,
+    required ColorScheme colorScheme,
+  }) {
+    const dayNames = ["LUN", "MAR", "MER", "GIO", "VEN", "SAB", "DOM"];
+    final normalizedDate = DateTime(date.year, date.month, date.day);
+    final mod = modifiers[normalizedDate];
+    final hasOvertime = mod?.straordinario != null;
+    final isClosed = isCompanyClosure || (mod?.chiusuraAziendale ?? false);
+
+    Color textColor = Colors.grey[700]!;
+    Color bgColor = rowIndex.isEven ? const Color(0xFFF8F8F8) : Colors.white;
+
+    double sat = 0.0;
+    String labelSuffix = "";
+    if (viewMode == GanttCalendarViewMode.saturation) {
+      final double cap = _getPersonnelCapacity(date, modifiers, config);
+      final double scheduled = _getScheduledPersonnel(date, schedule);
+      sat = cap > 0.0 ? (scheduled / cap).clamp(0.0, 1.0) : 0.0;
+      labelSuffix = " (${scheduled.toInt()}/${cap.toInt()})";
+    } else if (viewMode == GanttCalendarViewMode.vans) {
+      final double cap = _getVansCapacity(date, modifiers, config);
+      final double scheduled = _getScheduledVans(date, schedule);
+      sat = cap > 0.0 ? (scheduled / cap).clamp(0.0, 1.0) : 0.0;
+      labelSuffix = " (${scheduled.toInt()}/${cap.toInt()})";
+    }
+
+    if (viewMode != GanttCalendarViewMode.none && sat > 0.0) {
+      final targetColor = viewMode == GanttCalendarViewMode.saturation
+          ? colorScheme.secondary
+          : colorScheme.tertiary;
+      final double satExponential = sat * sat;
+      final double targetAlpha = (satExponential * 0.8).clamp(0.05, 0.8);
+      bgColor = Color.lerp(bgColor, targetColor, targetAlpha)!;
+    } else if ((isWeekend || isClosed) && !hasOvertime) {
+      textColor = Colors.grey[400]!;
+      bgColor = const Color(0xFFEEEEEE);
+    }
+
+    final String dayName = dayNames[date.weekday - 1];
+    final String secondaryLabel = viewMode != GanttCalendarViewMode.none
+        ? "$dayName$labelSuffix"
+        : dayName;
+
+    final Color secondaryTextColor =
+        viewMode != GanttCalendarViewMode.none && sat > 0.0
+        ? colorScheme.primary
+        : textColor.withValues(alpha: 0.7);
+
+    final String? overtimeBadgeText = hasOvertime
+        ? "${mod!.straordinario!.numTecnici}t${mod.straordinario!.mezzaGiornata ? '½' : ''}"
+        : null;
+
+    final String tooltipText = hasOvertime
+        ? "Straordinario Attivo"
+        : (viewMode != GanttCalendarViewMode.none
+              ? "Saturazione: ${(sat * 100).toStringAsFixed(0)}%$labelSuffix"
+              : "Doppio click per gestire");
+
+    return GanttCanvasDateRow(
+      date: date,
+      isWeekend: isWeekend,
+      isCompanyClosure: isClosed,
+      heatmapBackgroundColor: bgColor,
+      heatmapForegroundColor: textColor,
+      secondaryTextColor: secondaryTextColor,
+      secondaryLabel: secondaryLabel,
+      overtimeBadgeText: overtimeBadgeText,
+      tooltipText: tooltipText,
+    );
+  }
+
   Widget _buildDateCell(
     DateTime date,
     int rowIndex,
@@ -1031,6 +1769,7 @@ class _GanttChartState extends State<GanttChart> {
           onTap: () {
             // Attiva swap mode: questo task diventa la source
             context.read<SolverState>().setSwapSource(task);
+            _focusNode.requestFocus();
           },
           child: const LabelIcon(
             Icons.swap_horiz_rounded,
