@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import '../../core/app_logger.dart';
 import '../shared/app_notification.dart';
 import 'package:provider/provider.dart';
-import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'dart:math' as math;
 import '../../core/keys.dart';
 import '../../state/solver_state.dart';
@@ -12,10 +11,6 @@ import '../../state/layout_state.dart';
 import 'gantt_layout_engine.dart';
 import '../dialogs/resource_management_dialog.dart';
 import 'gantt_zoom_controls.dart';
-import 'gantt_special_cell.dart';
-import 'gantt_date_header.dart';
-import 'gantt_cell_painters.dart';
-import 'gantt_tasks_painter.dart';
 import 'gantt_canvas_chart.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -23,7 +18,6 @@ import '../../core/date_utils.dart';
 import 'package:collection/collection.dart';
 
 import '../../models/planner_models.dart';
-import '../../theme.dart';
 
 class GanttChart extends StatefulWidget {
   final GanttLayoutResult layout;
@@ -35,15 +29,10 @@ class GanttChart extends StatefulWidget {
 }
 
 class _GanttChartState extends State<GanttChart> {
-  static const bool _useCanvasGantt = true;
-
-  late final ScrollController _verticalController = ScrollController();
-  late final ScrollController _horizontalController = ScrollController();
   late final ScrollController _wipScrollController = ScrollController();
   late final FocusNode _focusNode = FocusNode();
 
   late int _visibleColumns;
-  static const double rowHeight = 48.0;
 
   final _layoutEngine = GanttLayoutEngine();
 
@@ -52,10 +41,6 @@ class _GanttChartState extends State<GanttChart> {
 
   /// Whether the bottom WIP / unplanned tasks panel is expanded.
   bool _isWipExpanded = false;
-
-  DateTime? _lastTapTime;
-  int? _lastTapRow;
-  int? _lastTapCol;
 
   OverlayEntry? _canvasTooltipEntry;
   ({int day, int slot})? _currentCanvasHoverCell;
@@ -77,9 +62,7 @@ class _GanttChartState extends State<GanttChart> {
   void initState() {
     super.initState();
     assert(() {
-      if (_useCanvasGantt) {
-        debugPrint('[GANTT_CANVAS] enabled=true renderer=canvas-default');
-      }
+      debugPrint('[GANTT_CANVAS] renderer=canvas-only');
       return true;
     }());
     _visibleColumns =
@@ -106,8 +89,6 @@ class _GanttChartState extends State<GanttChart> {
     _currentCanvasHoverCell = null;
     _currentCanvasHoverDateIndex = null;
     _focusNode.dispose();
-    _verticalController.dispose();
-    _horizontalController.dispose();
     _wipScrollController.dispose();
     super.dispose();
   }
@@ -277,7 +258,7 @@ class _GanttChartState extends State<GanttChart> {
     }
   }
 
-  /// Gestisce il click in modalità swap (condiviso tra TableView legacy e Canvas).
+  /// Gestisce il click in modalità swap.
   ///
   /// Restituisce `true` se la modalità swap era attiva e il click è stato gestito
   /// (eseguendo lo swap o annullando la modalità), `false` altrimenti.
@@ -722,20 +703,8 @@ class _GanttChartState extends State<GanttChart> {
     }
   }
 
-  void _notifyReadOnlyConsultative() {
-    AppNotification.showInfo(
-      context,
-      "Schedulazione in sola lettura consultiva (calcolata da OR-Tools). Modifica vincoli e date nel pannello laterale ed avvia un nuovo calcolo.",
-      duration: const Duration(seconds: 3),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (!_useCanvasGantt) {
-      _removeCanvasTooltip();
-      _currentCanvasHoverCell = null;
-    }
     final selectedTaskId = context.select<SolverState, String?>(
       (solverState) => solverState.selectedTaskId,
     );
@@ -766,26 +735,16 @@ class _GanttChartState extends State<GanttChart> {
             assert(targetSlotIndex! < _currentLayout.totalCols);
             return true;
           }());
-          if (_useCanvasGantt) {
-            _canvasFocusTarget = GanttCanvasFocusTarget(
-              dayIndex: targetDayIndex,
-              slotIndex: targetSlotIndex,
+          _canvasFocusTarget = GanttCanvasFocusTarget(
+            dayIndex: targetDayIndex,
+            slotIndex: targetSlotIndex,
+          );
+          assert(() {
+            debugPrint(
+              '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=true',
             );
-            assert(() {
-              debugPrint(
-                '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=true',
-              );
-              return true;
-            }());
-          } else {
-            _canvasFocusTarget = null;
-            assert(() {
-              debugPrint(
-                '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=false',
-              );
-              return true;
-            }());
-          }
+            return true;
+          }());
         } else {
           _canvasFocusTarget = null;
           assert(() {
@@ -839,7 +798,6 @@ class _GanttChartState extends State<GanttChart> {
           60.0,
           (constraints.maxWidth - dateColWidth - 16) / activeVisibleCols,
         );
-        const headerHeight = 40.0;
 
         final Set<int> monthSeparatorRows = <int>{};
         for (int i = 1; i < _currentLayout.days.length; i++) {
@@ -935,7 +893,7 @@ class _GanttChartState extends State<GanttChart> {
         _canvasDateRows = dateRows;
 
         assert(() {
-          final mode = _useCanvasGantt ? 'canvas' : 'legacy';
+          const mode = 'canvas';
           const bool tasksLayer = true;
           const bool chrome = true;
           debugPrint(
@@ -943,32 +901,6 @@ class _GanttChartState extends State<GanttChart> {
           );
           return true;
         }());
-
-        final double totalHeight = _currentLayout.days.length * rowHeight;
-        final double totalWidth = _currentLayout.totalCols * colWidth;
-
-        final paintChild = !_useCanvasGantt
-            ? GestureDetector(
-                onPanStart: (_) => _notifyReadOnlyConsultative(),
-                child: RepaintBoundary(
-                  key: ValueKey(_currentLayout),
-                  child: CustomPaint(
-                    size: Size(totalWidth, totalHeight),
-                    painter: GanttTasksPainter(
-                      layout: _currentLayout,
-                      colWidth: colWidth,
-                      rowHeight: rowHeight,
-                      selectedTaskId: selectedTaskId,
-                      selectedCells: _selectedCells,
-                      colorScheme: Theme.of(context).colorScheme,
-                      swapSourceTaskId: swapSource?.id,
-                      swapCompatibleIds: swapCompatibleIds,
-                      lockedTaskIds: lockedTaskIds,
-                    ),
-                  ),
-                ),
-              )
-            : null;
 
         final unplannedTasks = _getUnplannedTasks(context);
         final hasUnplanned = unplannedTasks.isNotEmpty;
@@ -1006,368 +938,31 @@ class _GanttChartState extends State<GanttChart> {
                   child: Stack(
                     alignment: Alignment.topLeft,
                     children: [
-                      if (_useCanvasGantt)
-                        Positioned.fill(
-                          child: GanttCanvasChart(
-                            dayCount: _currentLayout.days.length,
-                            slotCount: _currentLayout.totalCols,
-                            technicianColumnWidth: colWidth,
-                            monthSeparatorRows: monthSeparatorRows,
-                            colorScheme: Theme.of(context).colorScheme,
-                            nonWorkingDays: nonWorkingDays,
-                            dateRows: dateRows,
-                            layout: _currentLayout,
-                            selectedTaskId: selectedTaskId,
-                            selectedCells: _selectedCells,
-                            swapSourceTaskId: swapSource?.id,
-                            swapCompatibleIds: swapCompatibleIds,
-                            lockedTaskIds: lockedTaskIds,
-                            focusTarget: _canvasFocusTarget,
-                            onCanvasCellTap: _handleCanvasCellTap,
-                            onCanvasCellDoubleTap: _handleCanvasCellDoubleTap,
-                            onCanvasCellSecondaryTap:
-                                _handleCanvasCellSecondaryTap,
-                            onCanvasHover: _handleCanvasHover,
-                            onDateDoubleTap: _handleCanvasDateDoubleTap,
-                            onDateHover: _handleCanvasDateHover,
-                          ),
-                        )
-                      else ...[
-                        Scrollbar(
-                          controller: _verticalController,
-                          thumbVisibility: true,
-                          trackVisibility: true,
-                          interactive: true,
-                          child: TableView.builder(
-                            verticalDetails: ScrollableDetails.vertical(
-                              controller: _verticalController,
-                            ),
-                            horizontalDetails: ScrollableDetails.horizontal(
-                              controller: _horizontalController,
-                            ),
-                            columnCount: _currentLayout.totalCols + 1,
-                            rowCount: _currentLayout.days.length + 1,
-                            pinnedColumnCount: 1,
-                            pinnedRowCount: 1,
-                            columnBuilder: (index) {
-                              if (index == 0) {
-                                return const TableSpan(
-                                  extent: FixedTableSpanExtent(dateColWidth),
-                                  foregroundDecoration: TableSpanDecoration(
-                                    border: TableSpanBorder(
-                                      trailing: BorderSide(
-                                        color: Colors.black12,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }
-
-                              return TableSpan(
-                                extent: FixedTableSpanExtent(colWidth),
-                                foregroundDecoration: const TableSpanDecoration(
-                                  border: TableSpanBorder(
-                                    trailing: BorderSide(color: Colors.black12),
-                                  ),
-                                ),
-                              );
-                            },
-                            rowBuilder: (index) {
-                              if (index == 0) {
-                                return const TableSpan(
-                                  extent: FixedTableSpanExtent(headerHeight),
-                                  foregroundDecoration: TableSpanDecoration(
-                                    border: TableSpanBorder(
-                                      trailing: BorderSide(
-                                        color: Colors.black12,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }
-                              final date = _currentLayout.days[index - 1].date;
-                              BorderSide trailingBorder = const BorderSide(
-                                color: Colors.black12,
-                              );
-                              if (index < _currentLayout.days.length) {
-                                final nextDate =
-                                    _currentLayout.days[index].date;
-                                if (nextDate.month != date.month) {
-                                  trailingBorder = const BorderSide(
-                                    color: Colors.black,
-                                    width: 2.5,
-                                  );
-                                }
-                              }
-
-                              return TableSpan(
-                                extent: const FixedTableSpanExtent(rowHeight),
-                                foregroundDecoration: TableSpanDecoration(
-                                  border: TableSpanBorder(
-                                    trailing: trailingBorder,
-                                  ),
-                                ),
-                              );
-                            },
-                            cellBuilder: (context, vicinity) {
-                              if (vicinity.row == 0 && vicinity.column == 0) {
-                                return TableViewCell(
-                                  child: _buildHeaderCell("", isHeader: true),
-                                );
-                              }
-
-                              if (vicinity.row == 0) {
-                                return TableViewCell(
-                                  child: _buildHeaderCell(
-                                    "Tek. ${vicinity.column}",
-                                    isHeader: true,
-                                    colIndex: vicinity.column,
-                                  ),
-                                );
-                              }
-
-                              final dayLayout =
-                                  _currentLayout.days[vicinity.row - 1];
-                              if (vicinity.column == 0) {
-                                return TableViewCell(
-                                  child: _buildDateCell(
-                                    dayLayout.date,
-                                    vicinity.row,
-                                    modifiers,
-                                  ),
-                                );
-                              }
-
-                              final cell = _getCellAt(
-                                dayLayout,
-                                vicinity.column - 1,
-                              );
-                              Widget? cellWidget;
-
-                              if (cell != null &&
-                                  cell.colIndex == vicinity.column - 1) {
-                                switch (cell.type) {
-                                  case GanttCellType.task:
-                                    cellWidget = _buildEmptyCell(
-                                      vicinity.row,
-                                      cell.colIndex,
-                                      dayLayout.date,
-                                    );
-                                    break;
-                                  case GanttCellType.nullSlot:
-                                    cellWidget = _buildEmptyCell(
-                                      vicinity.row,
-                                      cell.colIndex,
-                                      dayLayout.date,
-                                    );
-                                    break;
-                                  case GanttCellType.error:
-                                    cellWidget = _buildErrorCell(cell);
-                                    break;
-                                  default:
-                                    cellWidget = _buildSpecialCell(
-                                      cell,
-                                      colWidth,
-                                      vicinity.row,
-                                    );
-                                    break;
-                                }
-                              }
-
-                              return TableViewCell(
-                                child: cellWidget ?? const SizedBox.expand(),
-                              );
-                            },
-                          ),
+                      Positioned.fill(
+                        child: GanttCanvasChart(
+                          dayCount: _currentLayout.days.length,
+                          slotCount: _currentLayout.totalCols,
+                          technicianColumnWidth: colWidth,
+                          monthSeparatorRows: monthSeparatorRows,
+                          colorScheme: Theme.of(context).colorScheme,
+                          nonWorkingDays: nonWorkingDays,
+                          dateRows: dateRows,
+                          layout: _currentLayout,
+                          selectedTaskId: selectedTaskId,
+                          selectedCells: _selectedCells,
+                          swapSourceTaskId: swapSource?.id,
+                          swapCompatibleIds: swapCompatibleIds,
+                          lockedTaskIds: lockedTaskIds,
+                          focusTarget: _canvasFocusTarget,
+                          onCanvasCellTap: _handleCanvasCellTap,
+                          onCanvasCellDoubleTap: _handleCanvasCellDoubleTap,
+                          onCanvasCellSecondaryTap:
+                              _handleCanvasCellSecondaryTap,
+                          onCanvasHover: _handleCanvasHover,
+                          onDateDoubleTap: _handleCanvasDateDoubleTap,
+                          onDateHover: _handleCanvasDateHover,
                         ),
-
-                        // Overlay CustomPaint per il rendering dei blocchi task in "Tetris-Style"
-                        Positioned(
-                          left: dateColWidth,
-                          top: headerHeight,
-                          right: 16.0,
-                          bottom: 0,
-                          child: ClipRect(
-                            child: AnimatedBuilder(
-                              animation: Listenable.merge([
-                                _verticalController,
-                                _horizontalController,
-                              ]),
-                              child: paintChild,
-                              builder: (context, child) {
-                                final double xOffset =
-                                    _horizontalController.hasClients
-                                    ? _horizontalController.offset
-                                    : 0.0;
-                                final double yOffset =
-                                    _verticalController.hasClients
-                                    ? _verticalController.offset
-                                    : 0.0;
-                                final double totalHeight =
-                                    _currentLayout.days.length * rowHeight;
-                                final double totalWidth =
-                                    _currentLayout.totalCols * colWidth;
-
-                                return Listener(
-                                  behavior: HitTestBehavior.opaque,
-                                  onPointerSignal: (pointerSignal) {
-                                    if (pointerSignal is PointerScrollEvent) {
-                                      if (pointerSignal.scrollDelta.dx != 0) {
-                                        final newOffset =
-                                            _horizontalController.offset +
-                                            pointerSignal.scrollDelta.dx;
-                                        _horizontalController.jumpTo(
-                                          newOffset.clamp(
-                                            0.0,
-                                            _horizontalController
-                                                .position
-                                                .maxScrollExtent,
-                                          ),
-                                        );
-                                      } else {
-                                        final newOffset =
-                                            _verticalController.offset +
-                                            pointerSignal.scrollDelta.dy;
-                                        _verticalController.jumpTo(
-                                          newOffset.clamp(
-                                            0.0,
-                                            _verticalController
-                                                .position
-                                                .maxScrollExtent,
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
-                                  onPointerDown: (event) {
-                                    final double absoluteY =
-                                        event.localPosition.dy + yOffset;
-                                    final double absoluteX =
-                                        event.localPosition.dx + xOffset;
-                                    final int row = (absoluteY ~/ rowHeight)
-                                        .clamp(
-                                          0,
-                                          _currentLayout.days.length - 1,
-                                        );
-                                    final int col = (absoluteX ~/ colWidth)
-                                        .clamp(0, _currentLayout.totalCols - 1);
-                                    final dayLayout = _currentLayout.days[row];
-                                    final cell = _getCellAt(dayLayout, col);
-
-                                    final bool isPrimaryClick =
-                                        event.buttons == kPrimaryButton;
-                                    final bool isSecondaryClick =
-                                        event.buttons == kSecondaryButton;
-                                    final bool isTaskCell =
-                                        cell != null &&
-                                        cell.type == GanttCellType.task &&
-                                        cell.taskId != null;
-
-                                    // --- SWAP MODE: intercetta click sinistro prima della selezione normale ---
-                                    if (isPrimaryClick) {
-                                      if (_handleSwapClick(cell)) {
-                                        return;
-                                      }
-                                    }
-
-                                    if (isPrimaryClick) {
-                                      if (isTaskCell) {
-                                        // Manual double click tracking
-                                        final now = DateTime.now();
-                                        final bool isDoubleClick =
-                                            _lastTapTime != null &&
-                                            now.difference(_lastTapTime!) <
-                                                const Duration(
-                                                  milliseconds: 300,
-                                                ) &&
-                                            _lastTapRow == row &&
-                                            _lastTapCol == col;
-
-                                        if (isDoubleClick) {
-                                          // Double click action
-                                          context
-                                              .read<SolverState>()
-                                              .setSelectedTask(cell.taskId!);
-                                          _selectBlockDay(
-                                            cell.taskId!,
-                                            dayLayout.date,
-                                          );
-                                          scaffoldKey.currentState
-                                              ?.openEndDrawer();
-
-                                          // Reset tap memory
-                                          _lastTapTime = null;
-                                          _lastTapRow = null;
-                                          _lastTapCol = null;
-                                          return;
-                                        }
-
-                                        _lastTapTime = now;
-                                        _lastTapRow = row;
-                                        _lastTapCol = col;
-
-                                        // Single click action
-                                        final isAltPressed =
-                                            HardwareKeyboard
-                                                .instance
-                                                .logicalKeysPressed
-                                                .contains(
-                                                  LogicalKeyboardKey.altLeft,
-                                                ) ||
-                                            HardwareKeyboard
-                                                .instance
-                                                .logicalKeysPressed
-                                                .contains(
-                                                  LogicalKeyboardKey.altRight,
-                                                );
-                                        context
-                                            .read<SolverState>()
-                                            .setSelectedTask(cell.taskId!);
-                                        if (isAltPressed) {
-                                          _selectBlockCross(row + 1, col);
-                                        } else {
-                                          _selectCell(
-                                            cell.taskId!,
-                                            dayLayout.date,
-                                            col,
-                                          );
-                                        }
-                                      } else {
-                                        _clearSelection();
-                                      }
-                                    } else if (isSecondaryClick) {
-                                      // Right-click action (Secondary tap)
-                                      if (isTaskCell) {
-                                        _showTaskContextMenu(
-                                          context,
-                                          event.position,
-                                          cell.taskId!,
-                                          dayLayout.date,
-                                        );
-                                      }
-                                    }
-                                  },
-                                  child: Transform.translate(
-                                    offset: Offset(-xOffset, -yOffset),
-                                    child: OverflowBox(
-                                      minWidth: 0.0,
-                                      maxWidth: double.infinity,
-                                      minHeight: 0.0,
-                                      maxHeight: double.infinity,
-                                      alignment: Alignment.topLeft,
-                                      child: SizedBox(
-                                        width: totalWidth,
-                                        height: totalHeight,
-                                        child: child,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
 
                       // Zoom Controller
                       Positioned(
@@ -1397,60 +992,6 @@ class _GanttChartState extends State<GanttChart> {
       if (cell.colIndex == colIndex) return cell;
     }
     return null;
-  }
-
-  Widget _buildErrorCell(GanttCellLayout cell) {
-    return Tooltip(
-      message: "Errore Dati: ${cell.errorMsg ?? 'Inconsistenza rilevata'}",
-      child: Container(
-        margin: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          color: Colors.red[50],
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: Colors.red[300]!),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: CustomPaint(
-            painter: DiagonalStripesPainter(
-              color: Colors.red[300]!.withValues(alpha: 0.3),
-            ),
-            child: Center(
-              child: Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.red[700],
-                size: 16,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeaderCell(String text, {bool isHeader = false, int? colIndex}) {
-    return Container(
-      alignment: Alignment.center,
-      color: Colors.grey[100],
-      child: colIndex != null && isHeader
-          ? Text(
-              'Tek. $colIndex',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                letterSpacing: 0.5,
-              ),
-            )
-          : Text(
-              text,
-              style: TextStyle(
-                fontWeight: isHeader ? FontWeight.bold : FontWeight.normal,
-                fontSize: 12,
-                color: Colors.grey[700],
-              ),
-            ),
-    );
   }
 
   static double _getPersonnelCapacity(
@@ -1622,83 +1163,6 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  Widget _buildDateCell(
-    DateTime date,
-    int rowIndex,
-    Map<DateTime, DayCapacityModifiers> modifiers,
-  ) {
-    return GanttDateHeader(
-      date: date,
-      rowIndex: rowIndex,
-      modifiers: modifiers,
-      isHovered: false,
-      onAction: () => _showUnavailabilityDialog(date),
-    );
-  }
-
-  Widget _buildEmptyCell(int rowIndex, int colIndex, DateTime date) {
-    final isWeekend = date.weekday >= 6;
-    final data = context.read<DataState>();
-    final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
-    final hasOvertime = mod?.straordinario != null;
-    final isClosed = mod?.chiusuraAziendale ?? false;
-
-    final ganttColors = Theme.of(context).extension<GanttThemeColors>()!;
-    final bool isRestrictedDay = isWeekend || isClosed;
-    final int numWorkingTechs = hasOvertime
-        ? mod!.straordinario!.numTecnici
-        : 0;
-    final bool isNonWorkingCell =
-        isRestrictedDay && (!hasOvertime || colIndex >= numWorkingTechs);
-
-    final Color bgColor = isNonWorkingCell
-        ? ganttColors.weekendBg
-        : (rowIndex.isEven
-              ? ganttColors.alternateRowEven
-              : ganttColors.alternateRowOdd);
-
-    // Nessuna gesture drag-drop: la gestione è interamente basata su tap/interazioni statiche
-    return GestureDetector(
-      onSecondaryTapDown: (details) => _showUnavailabilityDialog(date),
-      child: Container(
-        decoration: BoxDecoration(
-          color: bgColor,
-          border: Border.all(color: Colors.black.withValues(alpha: 0.02)),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSpecialCell(
-    GanttCellLayout layout,
-    double colWidth,
-    int rowIndex,
-  ) {
-    final date = _currentLayout.days[rowIndex - 1].date;
-    final isWeekend = date.weekday >= 6;
-    final data = context.read<DataState>();
-    final mod = data.modifiers[DateTime(date.year, date.month, date.day)];
-    final hasOvertime = mod?.straordinario != null;
-    final isClosed = mod?.chiusuraAziendale ?? false;
-
-    final bool isRestrictedDay = isWeekend || isClosed;
-    final int numWorkingTechs = hasOvertime
-        ? mod!.straordinario!.numTecnici
-        : 0;
-    final bool isCellExcluded =
-        isRestrictedDay && (!hasOvertime || layout.colIndex >= numWorkingTechs);
-
-    if (isCellExcluded) {
-      return _buildEmptyCell(rowIndex, layout.colIndex, date);
-    }
-
-    return GanttSpecialCell(
-      layout: layout,
-      isAlternate: rowIndex.isEven,
-      isHovered: false,
-    );
-  }
-
   void _showUnavailabilityDialog(DateTime date) {
     showDialog(
       context: context,
@@ -1712,6 +1176,11 @@ class _GanttChartState extends State<GanttChart> {
     String taskId,
     DateTime date,
   ) {
+    assert(() {
+      assert(taskId.isNotEmpty);
+      return true;
+    }());
+
     final dataState = context.read<DataState>();
 
     final task = dataState.tasks.firstWhere(
@@ -2320,6 +1789,30 @@ class _WipTaskCardState extends State<_WipTaskCard> {
           child: const LabelIcon(
             Icons.swap_horiz_rounded,
             "Scambia date con...",
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class LabelIcon extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const LabelIcon(this.icon, this.label, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1,
           ),
         ),
       ],

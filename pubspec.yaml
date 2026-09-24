@@ -24,7 +24,6 @@ dependencies:
   archive: ^3.6.1
   path_provider: ^2.1.5
 
-  two_dimensional_scrollables: ^0.3.0
   crypto: ^3.0.7
   collection: ^1.18.0
 
