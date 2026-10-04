@@ -2,10 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../state/solver_state.dart';
 
-class ErrorCard extends StatelessWidget {
+class ErrorCard extends StatefulWidget {
   final String errorMessage;
+  final VoidCallback? onRecoverResult;
 
-  const ErrorCard({super.key, required this.errorMessage});
+  const ErrorCard({
+    super.key,
+    required this.errorMessage,
+    this.onRecoverResult,
+  });
+
+  @override
+  State<ErrorCard> createState() => _ErrorCardState();
+}
+
+class _ErrorCardState extends State<ErrorCard> {
+  bool _isRecovering = false;
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +66,7 @@ class ErrorCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        errorMessage,
+                        widget.errorMessage,
                         style: TextStyle(
                           color: colorScheme.onErrorContainer,
                           fontSize: 14,
@@ -71,6 +83,40 @@ class ErrorCard extends StatelessWidget {
                           fontStyle: FontStyle.italic,
                         ),
                       ),
+                      if (widget.onRecoverResult != null) ...[
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: _isRecovering
+                              ? null
+                              : () async {
+                                  setState(() => _isRecovering = true);
+                                  try {
+                                    widget.onRecoverResult!();
+                                  } finally {
+                                    if (mounted) {
+                                      setState(() => _isRecovering = false);
+                                    }
+                                  }
+                                },
+                          icon: _isRecovering
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text(
+                            "Verifica risultato",
+                            semanticsLabel: "Verifica risultato",
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: colorScheme.error,
+                            side: BorderSide(color: colorScheme.error.withValues(alpha: 0.5)),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

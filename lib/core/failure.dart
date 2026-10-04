@@ -1,9 +1,19 @@
+/// Tipi di classificazione opzionale per errori specifici.
+enum FailureKind {
+  localPollingTimeout,
+}
+
 /// Rappresenta un errore standard nell'applicazione.
 class Failure {
   final String message;
   final dynamic originalError;
+  final FailureKind? kind;
 
-  Failure(this.message, [this.originalError]);
+  Failure(
+    this.message, {
+    this.originalError,
+    this.kind,
+  });
 
   @override
   String toString() => 'Failure: $message';
@@ -19,7 +29,7 @@ class Result<T> {
 
   factory Result.success(T data) => Result._(data: data);
   factory Result.error(String message, [dynamic originalError]) => 
-      Result._(failure: Failure(message, originalError));
+      Result._(failure: Failure(message, originalError: originalError));
 
   bool get isSuccess => failure == null;
   bool get isError => failure != null;

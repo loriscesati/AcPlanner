@@ -18,6 +18,7 @@ import '../widgets/panels/header_stats_row.dart'; // DashboardStrip (rinominato)
 import '../widgets/empty_state_view.dart';
 import '../widgets/app_header.dart';
 import '../core/keys.dart';
+import '../core/failure.dart';
 import 'planner_orchestrator.dart';
 
 class PlannerScreen extends StatefulWidget {
@@ -188,9 +189,32 @@ class _PlannerScreenState extends State<PlannerScreen> with PlannerOrchestratorM
                     ),
                   ),
                 if (solver.lastError != null)
-                  Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: ErrorCard(errorMessage: solver.lastError!.message),
+                  Builder(
+                    builder: (context) {
+                      final config = context.watch<AppConfigState>();
+                      final failureKind = solver.lastError?.kind;
+                      final bool isRecoverableTimeout =
+                          solver.jobId != null &&
+                          !solver.isOptimizing &&
+                          failureKind == FailureKind.localPollingTimeout;
+
+                      debugPrint('[JOB_RECOVERY_UI] classification=${failureKind?.name ?? "null"} visible=$isRecoverableTimeout');
+
+                      return Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: ErrorCard(
+                          errorMessage: solver.lastError!.message,
+                          onRecoverResult: isRecoverableTimeout
+                              ? () async {
+                                  await solver.recoverCurrentJob(
+                                    config: config,
+                                    dataState: data,
+                                  );
+                                }
+                              : null,
+                        ),
+                      );
+                    },
                   ),
                 Expanded(
                   child: Row(

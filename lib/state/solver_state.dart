@@ -13,6 +13,7 @@ import '../core/event_bus.dart';
 
 class SolverState extends ChangeNotifier {
   final ApiService _apiService;
+  final Duration Function()? _pollingElapsedProvider;
 
   // Configuration and Data dependencies are now passed via methods
   // to avoid stale references and explicit injections.
@@ -39,18 +40,25 @@ class SolverState extends ChangeNotifier {
 
   bool _isSolverLocked = false;
   bool _resultsStale = false;
+  bool _isSwapPending = false;
+  int _swapEpoch = 0;
 
   // Centralized KpiResult cache
   KpiResult _kpiResult = KpiResult.empty;
   List<String> _infeasibilityHints = [];
 
-  SolverState({required ApiService apiService}) : _apiService = apiService;
+  SolverState({
+    required ApiService apiService,
+    Duration Function()? pollingElapsedProvider,
+  })  : _apiService = apiService,
+        _pollingElapsedProvider = pollingElapsedProvider;
 
   // Getters
   List<ScheduleEntry>? get schedule => _schedule;
   String? get selectedTaskId => _selectedTaskId;
   TaskModel? get swapSource => _swapSource;
   bool get isOptimizing => _isOptimizing;
+  bool get isSwapPending => _isSwapPending;
   bool get isBackendRunning => _isBackendRunning;
   Failure? get lastError => _lastError;
   List<Map<String, dynamic>>? get formattedResults => _formattedResults;
@@ -147,6 +155,7 @@ class SolverState extends ChangeNotifier {
     required AppConfigState config,
     required DataState data,
   }) {
+    _swapEpoch++;
     _resultsStale = false;
     debugPrint('[RESULTS_STALE] loadResults: _resultsStale=false');
     _schedule = schedule;
@@ -161,12 +170,13 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> recomputeKPIsFromServer(
+  Future<bool> recomputeKPIsFromServer(
     AppConfigState config,
     DataState data,
   ) async {
     if (_schedule == null || _schedule!.isEmpty) {
-      return;
+      debugPrint('[RECOMPUTE_OUTCOME] success=false reason=api_error');
+      return false;
     }
 
     try {
@@ -191,7 +201,7 @@ class SolverState extends ChangeNotifier {
         schedule: scheduleMap,
       );
 
-      result.fold(
+      return result.fold(
         onSuccess: (backendData) {
           _apiService.validateIncomingPayload(backendData);
 
@@ -227,12 +237,16 @@ class SolverState extends ChangeNotifier {
             config: config,
             data: data,
           );
+          debugPrint('[RECOMPUTE_OUTCOME] success=true reason=ok');
+          return true;
         },
         onError: (failure) {
           AppLogger.error(
             'SOLVER_STATE',
             "Errore nel ricalcolo dei KPI dal server: ${failure.message}",
           );
+          debugPrint('[RECOMPUTE_OUTCOME] success=false reason=api_error');
+          return false;
         },
       );
     } catch (e) {
@@ -240,6 +254,8 @@ class SolverState extends ChangeNotifier {
         'SOLVER_STATE',
         "Eccezione durante il ricalcolo dei KPI dal server: $e",
       );
+      debugPrint('[RECOMPUTE_OUTCOME] success=false reason=exception');
+      return false;
     }
   }
 
@@ -345,6 +361,11 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  void setJobIdForTesting(String? id) {
+    _currentJobId = id;
+  }
+
   void setSelectedTask(String? taskId) {
     _selectedTaskId = taskId;
     notifyListeners();
@@ -361,7 +382,11 @@ class SolverState extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool executeSwap(TaskModel target, AppConfigState config, DataState data) {
+  Future<bool> executeSwap(
+    TaskModel target,
+    AppConfigState config,
+    DataState data,
+  ) async {
     if (_resultsStale) {
       debugPrint('[SWAP_REJECTED] _resultsStale=true: swap refused');
       setLastError(
@@ -369,44 +394,234 @@ class SolverState extends ChangeNotifier {
           "I risultati mostrati non corrispondono ai dati attuali (ultimo calcolo fallito). Rieseguire l'ottimizzazione prima di modificare manualmente il piano.",
         ),
       );
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
       return false;
     }
-    if (_swapSource == null) return false;
+    if (_isSwapPending) {
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+      return false;
+    }
+    if (_swapSource == null) {
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+      return false;
+    }
     final source = _swapSource!;
     if (source.id == target.id) {
       setSwapSource(null);
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+      return false;
+    }
+    if (_schedule == null || _schedule!.isEmpty) {
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+      return false;
+    }
+    final sourceInTasks = data.tasks.any((t) => t.id == source.id);
+    final targetInTasks = data.tasks.any((t) => t.id == target.id);
+    if (!sourceInTasks || !targetInTasks) {
+      debugPrint('[SWAP_TX] phase=reject outcome=invalid');
       return false;
     }
 
+    final txEpoch = ++_swapEpoch;
+    final snapshotSchedule = _schedule;
+    _isSwapPending = true;
+    debugPrint('[SWAP_TX] phase=prepare outcome=pending');
+
     AppLogger.info(
       'SOLVER',
-      '[SWAP_EXECUTE_DATA] swapping StartDate_User_j between source=${source.id} (${source.startDateUserJ}) and target=${target.id} (${target.startDateUserJ})',
+      '[SWAP_EXECUTE_DATA] preparing candidate between source=${source.id} (${source.startDateUserJ}) and target=${target.id} (${target.startDateUserJ})',
     );
 
     final sourceDate = source.startDateUserJ;
     final targetDate = target.startDateUserJ;
 
-    // Mutiamo lo stato dei task nel SSOT (DataState)
-    data.updateTaskProperty(
-      source.id,
-      (t) => t.copyWith(startDateUserJ: targetDate, isManualModification: true),
+    final candidateSource = source.copyWith(
+      startDateUserJ: targetDate,
+      isManualModification: true,
+    );
+    final candidateTarget = target.copyWith(
+      startDateUserJ: sourceDate,
+      isManualModification: true,
     );
 
-    data.updateTaskProperty(
-      target.id,
-      (t) => t.copyWith(startDateUserJ: sourceDate, isManualModification: true),
-    );
+    final candidateSchedule = _schedule!.map((entry) {
+      if (entry.taskId == source.id) {
+        return ScheduleEntry(
+          date: entry.date,
+          technicianId: entry.technicianId,
+          taskId: target.id,
+          hours: entry.hours,
+          workingDaysNeeded: entry.workingDaysNeeded,
+          workingDaysPlanned: entry.workingDaysPlanned,
+          isCompletedReal: entry.isCompletedReal,
+          isCompletedSolver: entry.isCompletedSolver,
+          progressReal: entry.progressReal,
+        );
+      } else if (entry.taskId == target.id) {
+        return ScheduleEntry(
+          date: entry.date,
+          technicianId: entry.technicianId,
+          taskId: source.id,
+          hours: entry.hours,
+          workingDaysNeeded: entry.workingDaysNeeded,
+          workingDaysPlanned: entry.workingDaysPlanned,
+          isCompletedReal: entry.isCompletedReal,
+          isCompletedSolver: entry.isCompletedSolver,
+          progressReal: entry.progressReal,
+        );
+      }
+      return entry;
+    }).toList();
 
-    // Inoltre scambiamo anche lo schedule locale (visualizzato nel Gantt prima di una nuova ottimizzazione)
-    executeScheduleSwap(source, target);
+    try {
+      final candidateTasksMap = data.tasks.map((t) {
+        if (t.id == source.id) {
+          return candidateSource.toJson(hMax: config.hMax);
+        }
+        if (t.id == target.id) {
+          return candidateTarget.toJson(hMax: config.hMax);
+        }
+        return t.toJson(hMax: config.hMax);
+      }).toList();
+      final globalSettings = PayloadBuilder.buildOptimizationSettings(config);
+      final capacityModifiers = data.modifiers.entries
+          .where((e) => !e.value.isEmpty)
+          .map((e) => e.value.toMap(e.key))
+          .toList();
+      final yy = (config.referenceMonth.year % 100).toString().padLeft(2, '0');
+      final mm = config.referenceMonth.month.toString().padLeft(2, '0');
+      final startDate = "$yy$mm";
+      final candidateScheduleMap = candidateSchedule
+          .map((e) => e.toMap())
+          .toList();
 
-    _swapSource = null;
-    recalculateKpis(config, data);
-    notifyListeners();
+      final snapshotSourceJson = source.toJson(hMax: config.hMax);
+      final snapshotTargetJson = target.toJson(hMax: config.hMax);
+      final snapshotTasksMap = candidateTasksMap;
+      final snapshotGlobalSettings = globalSettings;
+      final snapshotCapacityModifiers = capacityModifiers;
+      final snapshotStartDate = startDate;
 
-    // Sincronizza i KPI e la GanttGrid reali richiamando l'endpoint di recompute sul backend
-    recomputeKPIsFromServer(config, data);
-    return true;
+      final result = await _apiService.recomputePlanning(
+        tasks: candidateTasksMap,
+        globalSettings: globalSettings,
+        capacityModifiers: capacityModifiers,
+        startDate: startDate,
+        schedule: candidateScheduleMap,
+      );
+
+      if (txEpoch != _swapEpoch || _schedule != snapshotSchedule) {
+        AppLogger.warn(
+          'SOLVER',
+          '[SWAP_TX] Stale response received. Discarding.',
+        );
+        debugPrint('[SWAP_TX] phase=reject outcome=stale');
+        return false;
+      }
+
+      if (_isInputStale(
+        data: data,
+        config: config,
+        source: source,
+        target: target,
+        snapshotSourceJson: snapshotSourceJson,
+        snapshotTargetJson: snapshotTargetJson,
+        snapshotTasksMap: snapshotTasksMap,
+        snapshotGlobalSettings: snapshotGlobalSettings,
+        snapshotCapacityModifiers: snapshotCapacityModifiers,
+        snapshotStartDate: snapshotStartDate,
+      )) {
+        AppLogger.warn(
+          'SOLVER',
+          '[SWAP_TX] Stale input detected during recompute. Discarding.',
+        );
+        setLastError(
+          Failure(
+            "I dati di pianificazione sono stati modificati durante il calcolo. Lo scambio è stato annullato per evitare conflitti.",
+          ),
+        );
+        _swapSource = null;
+        notifyListeners();
+        debugPrint('[SWAP_TX] phase=reject outcome=stale_input');
+        return false;
+      }
+
+      return result.fold(
+        onSuccess: (backendData) {
+          try {
+            _apiService.validateIncomingPayload(backendData);
+          } catch (e) {
+            AppLogger.error('SOLVER_STATE', "Payload recompute non valido: $e");
+            setLastError(Failure("Risposta del server non valida"));
+            _swapSource = null;
+            notifyListeners();
+            debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+            return false;
+          }
+
+          final Map<String, dynamic> kpis =
+              backendData['kpis'] as Map<String, dynamic>;
+          final List<dynamic> ganttGrid =
+              backendData['gantt_grid'] as List<dynamic>;
+
+          final rawFormatted =
+              backendData['formatted_results'] as List<dynamic>?;
+          final formatted = rawFormatted != null
+              ? List<Map<String, dynamic>>.from(
+                  rawFormatted.map((e) => Map<String, dynamic>.from(e as Map)),
+                )
+              : _formattedResults;
+
+          // Sincrono: commit atomico
+          _schedule = candidateSchedule;
+          _formattedResults = formatted;
+          _backendKpis = kpis;
+          _backendGanttGrid = ganttGrid;
+          _resultsStale = false;
+          _swapSource = null;
+
+          final tasksCommitted = data.replaceTwoTasksAtomically(
+            candidateSource,
+            candidateTarget,
+          );
+          if (!tasksCommitted) {
+            _schedule = snapshotSchedule;
+            setLastError(Failure("Impossibile aggiornare i task"));
+            notifyListeners();
+            debugPrint('[SWAP_TX] phase=reject outcome=invalid');
+            return false;
+          }
+
+          recalculateKpis(config, data);
+          if (_schedule != null && _schedule!.isNotEmpty) {
+            _updateLastRunSummary();
+          }
+          notifyListeners();
+          debugPrint('[SWAP_TX] phase=commit outcome=success');
+          return true;
+        },
+        onError: (failure) {
+          AppLogger.error(
+            'SOLVER_STATE',
+            "Errore recompute durante lo swap: ${failure.message}",
+          );
+          setLastError(failure);
+          _swapSource = null;
+          notifyListeners();
+          debugPrint('[SWAP_TX] phase=reject outcome=api_error');
+          return false;
+        },
+      );
+    } catch (e) {
+      AppLogger.error('SOLVER_STATE', "Eccezione durante lo swap: $e");
+      setLastError(Failure("Errore imprevisto durante lo swap: $e"));
+      _swapSource = null;
+      notifyListeners();
+      debugPrint('[SWAP_TX] phase=reject outcome=exception');
+      return false;
+    } finally {
+      _isSwapPending = false;
+    }
   }
 
   bool executeScheduleSwap(TaskModel source, TaskModel target) {
@@ -560,8 +775,27 @@ class SolverState extends ChangeNotifier {
       final data = startResult.value!;
       _currentJobId = data['job_id'];
 
+      final rawMaxTime = settings['max_time_in_seconds'];
+      final int solverSeconds;
+      if (rawMaxTime == null) {
+        solverSeconds = 180;
+      } else if (rawMaxTime is int) {
+        solverSeconds = rawMaxTime;
+      } else if (rawMaxTime is num) {
+        solverSeconds = rawMaxTime.toInt();
+      } else {
+        throw ArgumentError(
+          'max_time_in_seconds non valido nel payload settings: $rawMaxTime',
+        );
+      }
+
       // Avviamo il polling tramite il JobPollingService
-      _pollJobStatus(_currentJobId!, config, dataState);
+      _pollJobStatus(
+        _currentJobId!,
+        config,
+        dataState,
+        timeout: Duration(seconds: solverSeconds),
+      );
       return true;
     } catch (e) {
       _resultsStale = true;
@@ -577,16 +811,122 @@ class SolverState extends ChangeNotifier {
     }
   }
 
+  /// Esegue UNA sola GET sul job_id corrente per recuperare un risultato
+  /// completato sul backend dopo un timeout di polling, senza avviare una nuova solve.
+  Future<void> recoverCurrentJob({
+    required AppConfigState config,
+    required DataState dataState,
+  }) async {
+    final jobId = _currentJobId;
+    if (jobId == null) {
+      debugPrint('[JOB_RECOVERY] outcome=no_job_id');
+      return;
+    }
+
+    debugPrint('[JOB_RECOVERY] outcome=request_started');
+
+    final result = await _apiService.getJobStatus(jobId);
+
+    if (result.isError) {
+      debugPrint('[JOB_RECOVERY] outcome=network_error');
+      return;
+    }
+
+    final data = result.value!;
+    final status = data['status']?.toString();
+
+    if (status == 'queued' ||
+        status == 'pending' ||
+        status == 'processing') {
+      debugPrint('[JOB_RECOVERY] outcome=still_active');
+      setLastError(Failure(
+        "Il calcolo è ancora in elaborazione sul server. Riprova tra poco.",
+      ));
+      return;
+    }
+
+    if (status == 'completed' ||
+        status == 'done' ||
+        status == 'OPTIMAL' ||
+        status == 'FEASIBLE' ||
+        status == 'success') {
+      try {
+        _apiService.validateIncomingPayload(data);
+        final processed = _processResults(
+          data,
+          jobId,
+          Duration.zero,
+          config,
+          dataState,
+        );
+        if (processed) {
+          setLastError(null);
+          debugPrint('[JOB_RECOVERY] outcome=completed');
+        } else {
+          debugPrint('[JOB_RECOVERY] outcome=terminal_error');
+        }
+      } on PayloadInconsistencyException catch (e) {
+        AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY RECOVERY] - $e');
+        setLastError(Failure("Inconsistenza dati ricevuti dal motore di calcolo."));
+        setJobStatus(JobStatus.failed);
+        _currentJobId = null;
+        debugPrint('[JOB_RECOVERY] outcome=terminal_error');
+      }
+      return;
+    }
+
+    if (status == 'failed' ||
+        status == 'INFEASIBLE' ||
+        status == 'MODEL_INVALID' ||
+        status == 'TIMEOUT' ||
+        status == 'UNKNOWN') {
+      final error = data['error'] ?? data['message'] ?? 'Errore sconosciuto nel backend';
+      final hints = List<String>.from(data['infeasibility_hints'] ?? []);
+
+      if (status == 'INFEASIBLE' ||
+          status == 'MODEL_INVALID' ||
+          status == 'TIMEOUT' ||
+          status == 'UNKNOWN') {
+        _isSolverLocked = false;
+        final taskIds = dataState.tasks.map((t) => t.id).toList();
+        AppEventBus().fire(
+          InfeasibilityDetectedEvent(
+            hints: hints,
+            availableTaskIds: taskIds,
+          ),
+        );
+      } else {
+        setLastError(Failure(error.toString()));
+      }
+      setJobStatus(JobStatus.failed);
+      _currentJobId = null;
+      debugPrint('[JOB_RECOVERY] outcome=terminal_error');
+      return;
+    }
+
+    // Default fallback per stati terminali non riconosciuti
+    setLastError(Failure("Stato job non riconosciuto: $status"));
+    setJobStatus(JobStatus.failed);
+    _currentJobId = null;
+    debugPrint('[JOB_RECOVERY] outcome=terminal_error');
+  }
+
   Future<void> _pollJobStatus(
     String jobId,
     AppConfigState config,
-    DataState dataState,
-  ) async {
-    final pollingService = JobPollingService(_apiService);
+    DataState dataState, {
+    Duration timeout = const Duration(seconds: 180),
+  }) async {
+    AppLogger.trace('SOLVER', '[POLL_JOB_BUDGET] solver_seconds=${timeout.inSeconds}');
+    final pollingService = JobPollingService(
+      _apiService,
+      elapsedProvider: _pollingElapsedProvider,
+    );
 
     await for (final event in pollingService.startPolling(
       jobId,
       isOptimizing: () => _isOptimizing && _currentJobId == jobId,
+      timeout: timeout,
     )) {
       switch (event.type) {
         case JobPollEventType.progress:
@@ -806,6 +1146,99 @@ class SolverState extends ChangeNotifier {
   void notifyListeners() {
     super.notifyListeners();
     AppEventBus().fire(SolverResultsUpdatedEvent(this));
+  }
+
+  bool _isInputStale({
+    required DataState data,
+    required AppConfigState config,
+    required TaskModel source,
+    required TaskModel target,
+    required Map<String, dynamic> snapshotSourceJson,
+    required Map<String, dynamic> snapshotTargetJson,
+    required List<Map<String, dynamic>> snapshotTasksMap,
+    required Map<String, dynamic> snapshotGlobalSettings,
+    required List<Map<String, dynamic>> snapshotCapacityModifiers,
+    required String snapshotStartDate,
+  }) {
+    if (data.tasks.length != snapshotTasksMap.length) {
+      return true;
+    }
+
+    for (int i = 0; i < data.tasks.length; i++) {
+      final t = data.tasks[i];
+      final expectedTaskId = snapshotTasksMap[i]['ID_Task'];
+      if (t.id != expectedTaskId) {
+        return true;
+      }
+
+      if (t.id == source.id) {
+        final currentSourceJson = t.toJson(hMax: config.hMax);
+        if (!_deepJsonEquals(currentSourceJson, snapshotSourceJson)) {
+          return true;
+        }
+      } else if (t.id == target.id) {
+        final currentTargetJson = t.toJson(hMax: config.hMax);
+        if (!_deepJsonEquals(currentTargetJson, snapshotTargetJson)) {
+          return true;
+        }
+      } else {
+        final currentTaskJson = t.toJson(hMax: config.hMax);
+        if (!_deepJsonEquals(currentTaskJson, snapshotTasksMap[i])) {
+          return true;
+        }
+      }
+    }
+
+    final currentGlobalSettings = PayloadBuilder.buildOptimizationSettings(
+      config,
+    );
+    if (!_deepJsonEquals(currentGlobalSettings, snapshotGlobalSettings)) {
+      return true;
+    }
+
+    final currentCapacityModifiers = data.modifiers.entries
+        .where((e) => !e.value.isEmpty)
+        .map((e) => e.value.toMap(e.key))
+        .toList();
+    if (!_deepJsonEquals(currentCapacityModifiers, snapshotCapacityModifiers)) {
+      return true;
+    }
+
+    final currentYy = (config.referenceMonth.year % 100).toString().padLeft(
+      2,
+      '0',
+    );
+    final currentMm = config.referenceMonth.month.toString().padLeft(2, '0');
+    final currentStartDate = "$currentYy$currentMm";
+    if (currentStartDate != snapshotStartDate) {
+      return true;
+    }
+
+    return false;
+  }
+
+  static bool _deepJsonEquals(dynamic a, dynamic b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return a == b;
+
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final key in a.keys) {
+        if (!b.containsKey(key)) return false;
+        if (!_deepJsonEquals(a[key], b[key])) return false;
+      }
+      return true;
+    }
+
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (int i = 0; i < a.length; i++) {
+        if (!_deepJsonEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+
+    return a == b;
   }
 }
 

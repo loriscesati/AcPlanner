@@ -36,47 +36,172 @@ class JobPollEvent {
 
 class JobPollingService {
   final ApiService _apiService;
+  final Duration Function()? _elapsedProvider;
 
-  JobPollingService(this._apiService);
+  JobPollingService(this._apiService, {Duration Function()? elapsedProvider})
+      : _elapsedProvider = elapsedProvider;
 
-  Stream<JobPollEvent> startPolling(String jobId, {required bool Function() isOptimizing}) async* {
+  Stream<JobPollEvent> startPolling(
+    String jobId, {
+    required bool Function() isOptimizing,
+    Duration timeout = const Duration(seconds: 300),
+    Duration Function()? elapsedProvider,
+  }) async* {
+    final effectiveElapsedProvider = elapsedProvider ?? _elapsedProvider;
     Map<String, dynamic>? lastResponse;
     int consecutiveUnchanged = 0;
     bool isFirstTick = true;
     final stopwatch = Stopwatch()..start();
+    Duration getElapsed() => effectiveElapsedProvider != null ? effectiveElapsedProvider() : stopwatch.elapsed;
     int retryCount = 0;
 
+    AppLogger.trace(
+      'SOLVER',
+      '[POLL_CLOCK] source=${effectiveElapsedProvider != null ? "injected" : "real"}',
+    );
+    AppLogger.trace(
+      'SOLVER',
+      '[POLL_BUDGET] seconds=${timeout.inSeconds}',
+    );
+
     while (isOptimizing()) {
-      if (stopwatch.elapsed.inSeconds > 300) {
-        // Force complete if timeout
-        if (lastResponse != null && lastResponse['formatted_results'] != null) {
-          AppLogger.warn(
-            'SOLVER',
-            '[POLL_FORCE_COMPLETE] reason=timeout_exceeded elapsed=${stopwatch.elapsed.inSeconds}s',
-          );
+      final elapsed = getElapsed();
+      if (elapsed.inSeconds > timeout.inSeconds) {
+        final finalStatusResult = await _apiService.getJobStatus(
+          jobId,
+          lastResponse: lastResponse,
+        );
+
+        if (finalStatusResult.isError) {
+          AppLogger.trace('SOLVER', '[POLL_FINAL_STATUS] outcome=network_error');
+          if (lastResponse != null && lastResponse['formatted_results'] != null) {
+            AppLogger.warn(
+              'SOLVER',
+              '[POLL_FORCE_COMPLETE] reason=timeout_exceeded elapsed=${elapsed.inSeconds}s',
+            );
+            try {
+              _apiService.validateIncomingPayload(lastResponse);
+              yield JobPollEvent(
+                type: JobPollEventType.completed,
+                data: lastResponse,
+                elapsed: elapsed,
+              );
+            } on PayloadInconsistencyException catch (e) {
+              AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY FORCE COMPLETE] - $e');
+              yield JobPollEvent(
+                type: JobPollEventType.error,
+                failure: Failure("Inconsistenza dati ricevuti dal motore di calcolo."),
+                elapsed: elapsed,
+              );
+            }
+          } else {
+            debugPrint('[POLL_TIMEOUT_CLASSIFICATION] kind=localPollingTimeout message=Timeout: L\'ottimizzazione sta impiegando troppo tempo.');
+            yield JobPollEvent(
+              type: JobPollEventType.error,
+              failure: Failure(
+                "Timeout: L'ottimizzazione sta impiegando troppo tempo.",
+                kind: FailureKind.localPollingTimeout,
+              ),
+              elapsed: elapsed,
+            );
+          }
+          return;
+        }
+
+        final finalData = finalStatusResult.value!;
+        final finalStatus = finalData['status']?.toString();
+
+        if (finalStatus == 'completed' ||
+            finalStatus == 'done' ||
+            finalStatus == 'OPTIMAL' ||
+            finalStatus == 'FEASIBLE' ||
+            finalStatus == 'success') {
+          AppLogger.trace('SOLVER', '[POLL_FINAL_STATUS] outcome=completed');
           try {
-            _apiService.validateIncomingPayload(lastResponse);
+            _apiService.validateIncomingPayload(finalData);
             yield JobPollEvent(
               type: JobPollEventType.completed,
-              data: lastResponse,
-              elapsed: stopwatch.elapsed,
+              data: finalData,
+              elapsed: elapsed,
             );
           } on PayloadInconsistencyException catch (e) {
-            AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY FORCE COMPLETE] - $e');
+            AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY FINAL READ] - $e');
             yield JobPollEvent(
               type: JobPollEventType.error,
               failure: Failure("Inconsistenza dati ricevuti dal motore di calcolo."),
-              elapsed: stopwatch.elapsed,
+              elapsed: elapsed,
             );
           }
+          return;
+        } else if (finalStatus == 'failed' ||
+            finalStatus == 'INFEASIBLE' ||
+            finalStatus == 'MODEL_INVALID' ||
+            finalStatus == 'TIMEOUT' ||
+            finalStatus == 'UNKNOWN') {
+          AppLogger.trace('SOLVER', '[POLL_FINAL_STATUS] outcome=terminal_error');
+          final debugPhase = finalData['debug_phase'];
+          final debugTraceback = finalData['debug_traceback'];
+          if (debugPhase != null || debugTraceback != null) {
+            AppLogger.error('SOLVER', '==================================================');
+            AppLogger.error('SOLVER', '[FLUTTER-BACKEND-DEBUG] status=$finalStatus debug_phase=$debugPhase');
+            AppLogger.error('SOLVER', '[FLUTTER-BACKEND-TRACEBACK]\n$debugTraceback');
+            AppLogger.error('SOLVER', '==================================================');
+          }
+          final error = finalData['error'] ?? finalData['message'] ?? 'Errore sconosciuto nel backend';
+          final hints = List<String>.from(finalData['infeasibility_hints'] ?? []);
+
+          AppLogger.trace('SOLVER', '$finalStatus — ${hints.length} hint disponibili');
+
+          if (finalStatus == 'INFEASIBLE' || finalStatus == 'MODEL_INVALID' || finalStatus == 'TIMEOUT' || finalStatus == 'UNKNOWN') {
+            yield JobPollEvent(
+              type: JobPollEventType.infeasible,
+              infeasibilityHints: hints,
+              elapsed: elapsed,
+            );
+          } else {
+            AppLogger.warn('SOLVER', 'Ottimizzazione fallita: $error');
+            yield JobPollEvent(
+              type: JobPollEventType.failed,
+              errorMessage: error,
+              elapsed: elapsed,
+            );
+          }
+          return;
         } else {
-          yield JobPollEvent(
-            type: JobPollEventType.error,
-            failure: Failure("Timeout: L'ottimizzazione sta impiegando troppo tempo."),
-            elapsed: stopwatch.elapsed,
-          );
+          AppLogger.trace('SOLVER', '[POLL_FINAL_STATUS] outcome=still_active');
+          if (lastResponse != null && lastResponse['formatted_results'] != null) {
+            AppLogger.warn(
+              'SOLVER',
+              '[POLL_FORCE_COMPLETE] reason=timeout_exceeded elapsed=${elapsed.inSeconds}s',
+            );
+            try {
+              _apiService.validateIncomingPayload(lastResponse);
+              yield JobPollEvent(
+                type: JobPollEventType.completed,
+                data: lastResponse,
+                elapsed: elapsed,
+              );
+            } on PayloadInconsistencyException catch (e) {
+              AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY FORCE COMPLETE] - $e');
+              yield JobPollEvent(
+                type: JobPollEventType.error,
+                failure: Failure("Inconsistenza dati ricevuti dal motore di calcolo."),
+                elapsed: elapsed,
+              );
+            }
+          } else {
+            debugPrint('[POLL_TIMEOUT_CLASSIFICATION] kind=localPollingTimeout message=Timeout: L\'ottimizzazione sta impiegando troppo tempo.');
+            yield JobPollEvent(
+              type: JobPollEventType.error,
+              failure: Failure(
+                "Timeout: L'ottimizzazione sta impiegando troppo tempo.",
+                kind: FailureKind.localPollingTimeout,
+              ),
+              elapsed: elapsed,
+            );
+          }
+          return;
         }
-        return;
       }
 
       final statusResult = await _apiService.getJobStatus(jobId, lastResponse: lastResponse);
@@ -86,7 +211,7 @@ class JobPollingService {
           onSuccess: (d) => d['status'],
           onError: (_) => 'error',
         );
-        AppLogger.trace('SOLVER', '[POLL_FIRST_TICK] jobId=$jobId elapsed=${stopwatch.elapsed.inMilliseconds} status=$statusStr');
+        AppLogger.trace('SOLVER', '[POLL_FIRST_TICK] jobId=$jobId elapsed=${elapsed.inMilliseconds} status=$statusStr');
         isFirstTick = false;
       }
 
@@ -101,7 +226,7 @@ class JobPollingService {
         yield JobPollEvent(
           type: JobPollEventType.error,
           failure: Failure("Impossibile raggiungere il server backend. Il calcolo è stato interrotto."),
-          elapsed: stopwatch.elapsed,
+          elapsed: elapsed,
         );
         return;
       }
@@ -117,7 +242,7 @@ class JobPollingService {
 
       AppLogger.trace(
         'SOLVER',
-        '[POLL_TICK] jobId=$jobId elapsed=${stopwatch.elapsed.inMilliseconds}ms status=$status progress=$progress',
+        '[POLL_TICK] jobId=$jobId elapsed=${elapsed.inMilliseconds}ms status=$status progress=$progress',
       );
 
       bool isChanged = lastResponse == null || !_apiService.isSemanticEqual(lastResponse, data);
@@ -130,7 +255,7 @@ class JobPollingService {
           type: JobPollEventType.progress,
           gap: gap,
           progress: progress,
-          elapsed: stopwatch.elapsed,
+          elapsed: elapsed,
         );
       } else {
         consecutiveUnchanged++;
@@ -142,14 +267,14 @@ class JobPollingService {
           yield JobPollEvent(
             type: JobPollEventType.completed,
             data: data,
-            elapsed: stopwatch.elapsed,
+            elapsed: elapsed,
           );
         } on PayloadInconsistencyException catch (e) {
           AppLogger.error('SOLVER', '🚨 [PAYLOAD INCONSISTENCY] - $e');
           yield JobPollEvent(
             type: JobPollEventType.error,
             failure: Failure("Inconsistenza dati ricevuti dal motore di calcolo."),
-            elapsed: stopwatch.elapsed,
+            elapsed: elapsed,
           );
         }
         return;
@@ -171,14 +296,14 @@ class JobPollingService {
           yield JobPollEvent(
             type: JobPollEventType.infeasible,
             infeasibilityHints: hints,
-            elapsed: stopwatch.elapsed,
+            elapsed: elapsed,
           );
         } else {
           AppLogger.warn('SOLVER', 'Ottimizzazione fallita: $error');
           yield JobPollEvent(
             type: JobPollEventType.failed,
             errorMessage: error,
-            elapsed: stopwatch.elapsed,
+            elapsed: elapsed,
           );
         }
         return;
