@@ -196,9 +196,7 @@ class Preprocessor:
         for task in self.ctx.request.tasks:
             pt = self.ctx.get_processed_task(task)
             is_second_month = False
-            if task.ID_Task.endswith('_B'):
-                is_second_month = True
-            elif pt.fixed_cal_idx is not None and pt.fixed_cal_idx >= first_month_days:
+            if pt.fixed_cal_idx is not None and pt.fixed_cal_idx >= first_month_days:
                 is_second_month = True
             elif pt.due_cal_idx is not None and pt.due_cal_idx >= first_month_days:
                 is_second_month = True

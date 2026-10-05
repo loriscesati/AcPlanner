@@ -325,12 +325,12 @@ class TestSolverRegression(unittest.TestCase):
         print(f"[HOMOGENEITY-TEST] case=only_m1_active expected_m2_mean=0.0 actual={ctx1.second_month_mean_size}")
         self.assertEqual(ctx1.second_month_mean_size, 0.0)
 
-        # Scenario 2 & 3: Backlog nel secondo mese (Task con suffisso _B) -> M2 attivo e media calcolata
-        # Sotto-task _B con taglia 2 e un altro con taglia 4
+        # Scenario 2: Task con scadenza nel secondo mese -> M2 attivo e media calcolata
+        # Due_Date 2026-06-10 = day offset 40 >= first_month_days(31), quindi temporal_reason=due_m2
         tasks2 = [
             TaskInput(ID_Task="Task1_A", W_j=12.0),
-            TaskInput(ID_Task="Task1_B", W_j=12.0, N_max_local_j=1),
-            TaskInput(ID_Task="Task2_B", W_j=24.0, N_max_local_j=2)
+            TaskInput(ID_Task="Task1_B", W_j=12.0, N_max_local_j=1, Due_Date="2026-06-10"),
+            TaskInput(ID_Task="Task2_B", W_j=24.0, N_max_local_j=2, Due_Date="2026-06-15")
         ]
         request2 = OptimizationRequest(
             settings=self.base_settings,
@@ -341,15 +341,35 @@ class TestSolverRegression(unittest.TestCase):
         ctx2 = SolverContext(request2, cp_model.CpModel(), 100)
         prep2 = Preprocessor(ctx2)
         prep2.process()
-        
+
         # Taglie attese: Task1_B (taglia 2), Task2_B (taglia 4). Media = 3.0
-        print(f"[HOMOGENEITY-TEST] case=m2_backlog_active expected_m2_mean=3.0 actual={ctx2.second_month_mean_size}")
+        print(f"[TWO_MONTH_HOMOGENEITY_TEST] case=m2_due_date temporal_reason=due_m2 mean={ctx2.second_month_mean_size}")
         self.assertEqual(ctx2.second_month_mean_size, 3.0)
 
-        # Scenario 5: Risoluzione del piano complessivo con omogeneità su due mesi
+        # Scenario 3: Task _B attiva senza date nel M2 -> stessa media di task ordinaria (0.0)
+        tasks3 = [
+            TaskInput(ID_Task="Task1_A", W_j=12.0),
+            TaskInput(ID_Task="Task1_B", W_j=12.0, N_max_local_j=1),
+            TaskInput(ID_Task="Task2_B", W_j=24.0, N_max_local_j=2)
+        ]
+        request3 = OptimizationRequest(
+            settings=self.base_settings,
+            tasks=tasks3,
+            capacity_modifiers=[],
+            start_date="2605"
+        )
+        ctx3 = SolverContext(request3, cp_model.CpModel(), 100)
+        prep3 = Preprocessor(ctx3)
+        prep3.process()
+
+        print(f"[TWO_MONTH_HOMOGENEITY_TEST] case=b_suffix_no_m2_dates temporal_reason=none mean={ctx3.second_month_mean_size}")
+        self.assertEqual(ctx3.second_month_mean_size, 0.0,
+                         "Il suffisso _B senza condizioni temporali M2 non deve influenzare la media del secondo mese.")
+
+        # Scenario 5: Risoluzione del piano complessivo con omogeneità su due mesi (task con scadenza M2)
         res2 = solve_planning(request2)
         self.assertIn(res2["status"], ["OPTIMAL", "FEASIBLE", "success"])
-        print(f"[HOMOGENEITY-TEST] case=two_month_homogeneity_solve expected=success actual={res2['status']}")
+        print(f"[TWO_MONTH_HOMOGENEITY_TEST] case=two_month_homogeneity_solve temporal_reason=due_m2 mean=solve_ok")
 
     # --- CONTROLLO BLOCCHI E FUNGIbILITÀ DI V2 ---
 
@@ -995,6 +1015,63 @@ class TestPerfectFitBonus(unittest.TestCase):
         solver_metrics = result.get("solver_result", {})
         # Verifica che il conteggio delle frammentazioni sia 0 per il cantiere ordinario
         self.assertEqual(solver_metrics.get("tasks_with_multi_block", 0), 0)
+
+    def test_b_standby_homogeneity_characterization(self):
+        from core.solver.context import SolverContext
+        from core.solver.preprocessor import Preprocessor
+        from ortools.sat.python import cp_model
+        from models import GlobalSettings
+
+        base_settings = GlobalSettings(H_max=8.0, N_max=10, N_vans=6)
+
+        # Richiesta 1: Cantiere con suffisso _B e Is_Standby=False
+        tasks_B = [
+            TaskInput(ID_Task="Target_B", W_j=24.0, N_max_local_j=2, Is_Standby=False)
+        ]
+        request_B = OptimizationRequest(
+            settings=base_settings,
+            tasks=tasks_B,
+            capacity_modifiers=[],
+            start_date="2605"
+        )
+        ctx_B = SolverContext(request_B, cp_model.CpModel(), 100)
+        prep_B = Preprocessor(ctx_B)
+        prep_B.process()
+
+        # Richiesta 2: Cantiere ordinario con Is_Standby=False
+        tasks_X = [
+            TaskInput(ID_Task="Target_X", W_j=24.0, N_max_local_j=2, Is_Standby=False)
+        ]
+        request_X = OptimizationRequest(
+            settings=base_settings,
+            tasks=tasks_X,
+            capacity_modifiers=[],
+            start_date="2605"
+        )
+        ctx_X = SolverContext(request_X, cp_model.CpModel(), 100)
+        prep_X = Preprocessor(ctx_X)
+        prep_X.process()
+
+        is_B_candidate = any(t.ID_Task == "Target_B" for t in ctx_B.request.tasks)
+        is_X_candidate = any(t.ID_Task == "Target_X" for t in ctx_X.request.tasks)
+
+        self.assertTrue(is_B_candidate, "Target_B non è stato candidato nonostante Is_Standby=False")
+        self.assertTrue(is_X_candidate, "Target_X non è stato candidato")
+
+        mean_B = ctx_B.second_month_mean_size
+        mean_X = ctx_X.second_month_mean_size
+
+        print("\n[B_HOMOGENEITY_CONTRACT]")
+        print(f"B_candidate={str(is_B_candidate).lower()}")
+        print(f"ordinary_candidate={str(is_X_candidate).lower()}")
+        print(f"B_mean={mean_B} ordinary_mean={mean_X}")
+
+        self.assertEqual(mean_X, 0.0, "La media per task ordinario senza date nel M2 dovrebbe essere 0.")
+        self.assertEqual(
+            mean_B,
+            mean_X,
+            "Il suffisso _B non deve inserire da solo il task nei residui del secondo mese se non ha date nel M2. (Test fallirà finché il codice produttivo non è allineato)"
+        )
 
 if __name__ == "__main__":
     unittest.main()
