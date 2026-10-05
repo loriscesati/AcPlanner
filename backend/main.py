@@ -843,17 +843,15 @@ def get_job_status(job_id: str):
 @app.post("/optimize/stop/{job_id}")
 def stop_optimization(job_id: str):
     """Richiede l'interruzione anticipata dell'ottimizzazione per un job attivo, preservando la soluzione corrente."""
-    job = job_manager.get_job(job_id)
-    if not job:
+    accepted, status = job_manager.stop_job(job_id)
+    if status is None:
         raise HTTPException(status_code=404, detail="Job non trovato")
     
-    # Se il job è in coda o in esecuzione, impostiamo il flag per lo stop
-    if job.get("status") in [JobStatus.QUEUED, JobStatus.PROCESSING]:
-        job_manager.jobs[job_id]["user_stopped"] = True
+    if accepted:
         logger.info(f"[API-STOP] Richiesto stop per job_id={job_id}. Il solutore salverà la soluzione corrente.")
         return {"status": "stopping", "message": "Richiesta di arresto inviata."}
     
-    return {"status": job.get("status"), "message": "Il job non è in esecuzione."}
+    return {"status": status, "message": "Il job non è in esecuzione."}
 
 def find_free_port():
     import socket

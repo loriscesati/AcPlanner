@@ -132,4 +132,19 @@ class JobManager:
                 return False
             return self.active_job_id == job_id
 
+    def stop_job(self, job_id: str) -> tuple[bool, Optional[str]]:
+        """Richiede l'arresto atomico di un job attivo se in coda o in esecuzione."""
+        with self._lock:
+            if job_id not in self.jobs:
+                logger.debug("[JOB_STOP] outcome=missing")
+                return False, None
+            job = self.jobs[job_id]
+            st = job.get("status")
+            if st in [JobStatus.QUEUED, JobStatus.PROCESSING]:
+                job["user_stopped"] = True
+                logger.debug("[JOB_STOP] outcome=accepted")
+                return True, "stopping"
+            logger.debug("[JOB_STOP] outcome=already_terminal")
+            return False, st
+
 job_manager = JobManager()
