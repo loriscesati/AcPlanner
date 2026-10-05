@@ -48,6 +48,7 @@ class ScheduleExtractor:
             raw_schedule = self._extract_schedule(solver, actual_completed)
 
             from utils import align_schedule_to_matrix
+            logger.debug(f"[HMAX_PROGRESS] path=extractor h_max={self.ctx.request.settings.H_max}")
             formatted = align_schedule_to_matrix(
                 raw_schedule,
                 completed_ids,
@@ -55,7 +56,8 @@ class ScheduleExtractor:
                 self.ctx.horizon_days,
                 tasks=self.ctx.request.tasks,
                 n_max=self.ctx.request.settings.N_max,
-                techs_available=self._calculate_techs_available_per_day()
+                techs_available=self._calculate_techs_available_per_day(),
+                h_max=self.ctx.request.settings.H_max
             )
 
             for t_idx, task in enumerate(self.ctx.request.tasks):

@@ -71,6 +71,236 @@ def test_reuse_flow():
     print(f"Job completed successfully: {jid}")
 
 
+def test_hmax_progress_contract():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    # Caso minimo pianificabile con H_max=8.0, 1 task non ambiguo
+    # W_j=8.0 con N_max_local_j=1 richiede esattamente 1 giorno da 8 ore con 1 tecnico
+    task = TaskInput(
+        ID_Task="Task_Hmax_8",
+        W_j=8.0,
+        Due_Date="2026-05-30",
+        N_max_local_j=1,
+        IsStandby=False,
+    )
+
+    payload = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 2,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [task.model_dump(by_alias=True)],
+        "capacity_modifiers": [],
+    }
+
+    # 1. Chiamata reale POST /optimize
+    post_resp = client.post("/optimize", json=payload)
+    assert (
+        post_resp.status_code == 200
+    ), f"POST /optimize fallita: {post_resp.text}"
+    job_id = post_resp.json()["job_id"]
+    assert job_id, "Job ID mancante"
+
+    # 2. Chiamata reale GET /status/{job_id}
+    status_resp = client.get(f"/status/{job_id}")
+    assert status_resp.status_code == 200, f"GET /status fallita: {status_resp.text}"
+    job_data = status_resp.json()
+    assert job_data.get("status") in [
+        JobStatus.DONE,
+        JobStatus.OPTIMAL,
+        JobStatus.FEASIBLE,
+    ], f"Stato job non terminale: {job_data.get('status')}"
+
+    # 2.1 Verifica diagnostiche solver (contratto HTTP terminale)
+    is_terminal = job_data.get("status") in [
+        JobStatus.DONE,
+        "done",
+        JobStatus.OPTIMAL,
+        JobStatus.FEASIBLE,
+    ]
+    diag_present = (
+        "solverDiagnostics" in job_data
+        and job_data["solverDiagnostics"] is not None
+        and len(job_data["solverDiagnostics"]) > 0
+    )
+    valid_shape = (
+        diag_present
+        and isinstance(job_data["solverDiagnostics"], dict)
+        and "tasks" in job_data["solverDiagnostics"]
+        and "global" in job_data["solverDiagnostics"]
+        and isinstance(job_data["solverDiagnostics"]["tasks"], dict)
+        and len(job_data["solverDiagnostics"]["tasks"]) > 0
+        and isinstance(job_data["solverDiagnostics"]["global"], dict)
+        and len(job_data["solverDiagnostics"]["global"]) > 0
+    )
+
+    print(
+        f"[HTTP_DIAGNOSTICS_TEST] terminal={'true' if is_terminal else 'false'} "
+        f"present={'true' if diag_present else 'false'} "
+        f"shape={'valid' if valid_shape else 'invalid'}"
+    )
+
+    if not is_terminal:
+        assert not diag_present, "solverDiagnostics non deve essere presente in payload non terminale"
+    else:
+        assert diag_present, "solverDiagnostics assente nella risposta terminale HTTP di /status"
+        assert valid_shape, (
+            f"solverDiagnostics ha una struttura non valida o incompleta: {job_data.get('solverDiagnostics')}"
+        )
+
+    # 3. Estrazione progresso del task nel payload di risposta
+    returned_tasks = job_data.get("tasks") or []
+    matching_task = next(
+        (t for t in returned_tasks if t["ID_Task"] == "Task_Hmax_8"), None
+    )
+    assert matching_task is not None, "Task_Hmax_8 non trovato nei tasks restituiti"
+    task_progress = matching_task.get("progress_real")
+
+    # 4. Ore pianificate nello schedule grezzo
+    schedule = job_data.get("schedule") or []
+    task_schedule_entries = [e for e in schedule if e["task_id"] == "Task_Hmax_8"]
+    planned_hours = sum(e["hours"] for e in task_schedule_entries)
+    planned_dates = {e["date"] for e in task_schedule_entries}
+
+    # 5. Progresso ed ore rappresentati negli slot/formatted_results (stesso ID e data, tecnici fungibili)
+    formatted_results = job_data.get("formatted_results") or []
+    gantt_slots = []
+    for day in formatted_results:
+        slots = day.get("slots") or []
+        # Sanity check: slots.length == N_max (qui 2) e null = slot vuoto
+        assert len(slots) == 2, f"Attesi 2 slot per giorno, trovati {len(slots)}"
+        if day["date"] in planned_dates:
+            for s in slots:
+                if s and s.get("task_id") == "Task_Hmax_8":
+                    gantt_slots.append(s)
+
+    assert len(gantt_slots) > 0, "Nessuno slot trovato nel Gantt per Task_Hmax_8 nelle date pianificate"
+    gantt_progress = gantt_slots[0].get("progress_real")
+
+    # Verifica separata che la somma delle ore pianificate sia invariata
+    formatted_hours = sum(s.get("hours", 0.0) for s in gantt_slots)
+    assert abs(formatted_hours - planned_hours) < 1e-4, (
+        f"Ore alterate tra schedule ({planned_hours}) e Gantt ({formatted_hours})"
+    )
+
+    comparable = True
+    print(
+        f"[HMAX_PROGRESS_CONTRACT] h_max=8.0 "
+        f"task_progress={task_progress} gantt_progress={gantt_progress} "
+        f"planned_hours={planned_hours} comparable={'true' if comparable else 'false'}"
+    )
+
+    # 6. Asserzione sul contratto: task progress vs Gantt progress
+    assert task_progress == gantt_progress, (
+        f"Incoerenza contratto progresso con H_max=8.0: "
+        f"task_progress={task_progress} vs gantt_progress={gantt_progress}"
+    )
+
+
+def test_recompute_hmax_contract():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    task_id = "Task_Recompute_Hmax_8"
+    target_hours = 8.0
+    scheduled_date = "2026-05-04"
+    n_max = 2
+
+    task = TaskInput(
+        ID_Task=task_id,
+        W_j=target_hours,
+        Due_Date="2026-05-30",
+        N_max_local_j=1,
+        IsStandby=False,
+    )
+
+    payload = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": n_max,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [task.model_dump(by_alias=True)],
+        "capacity_modifiers": [],
+        "schedule": [
+            {
+                "task_id": task_id,
+                "technician_id": "T1",
+                "date": scheduled_date,
+                "hours": target_hours,
+            }
+        ],
+    }
+
+    # 1. Chiamata reale POST /recompute
+    post_resp = client.post("/recompute", json=payload)
+    assert post_resp.status_code == 200, f"POST /recompute fallita: {post_resp.text}"
+    job_data = post_resp.json()
+    assert job_data.get("status") in [
+        JobStatus.DONE,
+        "done",
+        JobStatus.OPTIMAL,
+        JobStatus.FEASIBLE,
+    ], f"Stato job non terminale: {job_data.get('status')}"
+
+    # 2. Estrazione progresso del task nel payload di risposta
+    returned_tasks = job_data.get("tasks") or []
+    matching_task = next((t for t in returned_tasks if t["ID_Task"] == task_id), None)
+    assert matching_task is not None, f"{task_id} non trovato nei tasks restituiti da /recompute"
+    task_progress = matching_task.get("progress_real")
+
+    # 3. Ore pianificate nello schedule grezzo restituito
+    schedule = job_data.get("schedule") or []
+    task_schedule_entries = [e for e in schedule if e["task_id"] == task_id]
+    planned_hours = sum(e["hours"] for e in task_schedule_entries)
+    planned_dates = {e["date"] for e in task_schedule_entries}
+    assert scheduled_date in planned_dates, f"Data {scheduled_date} non presente nello schedule restituito"
+    assert abs(planned_hours - target_hours) < 1e-4, f"Ore schedule alterate: {planned_hours} vs {target_hours}"
+
+    # 4. Progresso ed ore rappresentati negli slot/formatted_results (stesso ID e data, tecnici fungibili)
+    formatted_results = job_data.get("formatted_results") or []
+    gantt_slots = []
+    for day in formatted_results:
+        slots = day.get("slots") or []
+        # Sanity check: slots.length == N_max (qui 2) e null = slot vuoto
+        assert len(slots) == n_max, f"Attesi {n_max} slot per giorno, trovati {len(slots)}"
+        if day["date"] in planned_dates:
+            for s in slots:
+                if s and s.get("task_id") == task_id:
+                    gantt_slots.append(s)
+
+    assert len(gantt_slots) > 0, f"Nessuno slot trovato nel Gantt per {task_id} nelle date pianificate"
+    gantt_progress = gantt_slots[0].get("progress_real")
+
+    # Verifica che la somma delle ore pianificate nel Gantt coincida con lo schedule (8.0)
+    formatted_hours = sum(s.get("hours", 0.0) for s in gantt_slots)
+    assert abs(formatted_hours - planned_hours) < 1e-4, (
+        f"Ore alterate tra schedule ({planned_hours}) e Gantt ({formatted_hours})"
+    )
+
+    print(
+        f"[RECOMPUTE_HMAX_CONTRACT] h_max=8.0 "
+        f"task_progress={task_progress} gantt_progress={gantt_progress} "
+        f"planned_hours={planned_hours} status={post_resp.status_code}"
+    )
+
+    # 5. Asserzione sul contratto: task progress vs Gantt progress
+    assert task_progress == gantt_progress, (
+        f"Incoerenza contratto progresso in /recompute con H_max=8.0: "
+        f"task_progress={task_progress} vs gantt_progress={gantt_progress}"
+    )
+
+
 def test_trasferta_closure_overtime_contract():
     """Test di contratto: una trasferta fissa su un feriale con
     chiusura_aziendale=True e straordinario da 3 tecnici deve
@@ -447,6 +677,8 @@ def test_recompute_weekday_overtime_http_422():
 
 if __name__ == "__main__":
     test_reuse_flow()
+    test_hmax_progress_contract()
+    test_recompute_hmax_contract()
     test_trasferta_closure_overtime_contract()
     test_optimize_weekday_overtime_http_422()
     test_recompute_weekday_overtime_http_422()

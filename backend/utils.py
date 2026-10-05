@@ -20,10 +20,15 @@ DEFAULT_SHIFT_HOURS = 6.0
 def _compute_task_progress_data(
     schedule: List[Dict[str, Any]],
     completed_task_ids: List[str],
-    task_map: Dict[str, Any]
+    task_map: Dict[str, Any],
+    h_max: Optional[float] = None
 ) -> Dict[str, Any]:
     """Pre-calcola il progresso di completamento e gli indicatori reale/solver per ogni cantiere."""
     t0 = perf_counter()
+    shift_hours = DEFAULT_SHIFT_HOURS
+    if h_max is not None and isinstance(h_max, (int, float)) and math.isfinite(h_max) and h_max > 0:
+        shift_hours = float(h_max)
+
     task_dates = defaultdict(set)
     task_slots = defaultdict(int)
     for e in schedule:
@@ -39,9 +44,9 @@ def _compute_task_progress_data(
             if getattr(task, 'custom_vector', None):
                 target_days = len(task.custom_vector)
             else:
-                cap = task.get_cap_tecnici(DEFAULT_SHIFT_HOURS)
+                cap = task.get_cap_tecnici(shift_hours)
                 if cap > 0:
-                    target_days = int(math.ceil(task.W_j / (cap * DEFAULT_SHIFT_HOURS)))
+                    target_days = int(math.ceil(task.W_j / (cap * shift_hours)))
         if target_days <= 0:
             # task orfano o a zero ore: progresso ignoto, MAI 100%
             slots_count = task_slots[tid]
@@ -140,18 +145,25 @@ def align_schedule_to_matrix(
     horizon_days: int,
     tasks: List[Any] = None,
     n_max: int = 10,
-    techs_available: List[int] = None
+    techs_available: List[int] = None,
+    h_max: Optional[float] = None
 ) -> List[Dict[str, Any]]:
     """
     Mappa i dati pianificati sull'asse Y (corsie del Gantt) garantendo
     continuità visiva e cardinalità multipla, traducendo fedelmente il modello greedy.
     """
+    source = "provided" if (h_max is not None and isinstance(h_max, (int, float)) and math.isfinite(h_max) and h_max > 0) else "legacy_default"
+    effective_h_max = float(h_max) if source == "provided" else DEFAULT_SHIFT_HOURS
+    if h_max is not None and source == "legacy_default":
+        logger.warning(f"[HMAX_PROGRESS] Valore h_max non valido ({h_max!r}), fallback a legacy_default={DEFAULT_SHIFT_HOURS}")
+    logger.debug(f"[HMAX_PROGRESS] source={source} h_max={effective_h_max}")
+
     completed_task_ids = completed_task_ids or []
     techs_available = techs_available or [n_max] * horizon_days
     base_date = datetime.datetime(2000 + int(start_date_str[:2]), int(start_date_str[2:]), 1)
 
     task_map = {t.ID_Task: t for t in tasks} if tasks else {}
-    task_prog_data = _compute_task_progress_data(schedule, completed_task_ids, task_map)
+    task_prog_data = _compute_task_progress_data(schedule, completed_task_ids, task_map, h_max=effective_h_max)
 
     day_entries = defaultdict(list)
     for e in schedule:
@@ -193,7 +205,7 @@ def align_schedule_to_matrix(
     # Validazione di sicurezza post-processing (Sanity Check)
     if not validate_post_processing(schedule, matrice_finale, n_max, techs_available):
         logger.critical("POSTPROC_VALIDATE_FAIL Sanity Check FAILED. Emergency fallback to raw mapping.")
-        return fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_task_ids, task_map, techs_available)
+        return fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_task_ids, task_map, techs_available, h_max=effective_h_max)
 
     return matrice_finale
 
@@ -220,9 +232,13 @@ def validate_post_processing(raw_schedule: List[Dict[str, Any]], formatted_resul
         logger.error(f"POSTPROC_VALIDATE_ERR_EXCEPTION Validation Exception: {e}")
         return False
 
-def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids, task_map, techs_available):
+def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids, task_map, techs_available, h_max: Optional[float] = None):
     """Mappatura di tempo reale 1:1 flattata."""
     t0 = perf_counter()
+    shift_hours = DEFAULT_SHIFT_HOURS
+    if h_max is not None and isinstance(h_max, (int, float)) and math.isfinite(h_max) and h_max > 0:
+        shift_hours = float(h_max)
+
     task_dates = defaultdict(set)
     task_slots = defaultdict(int)
     day_map = defaultdict(list)
@@ -274,9 +290,9 @@ def fallback_raw_mapping(schedule, n_max, horizon_days, base_date, completed_ids
                 if getattr(task, 'custom_vector', None):
                     target_days = len(task.custom_vector)
                 else:
-                    cap = task.get_cap_tecnici(6.0)
+                    cap = task.get_cap_tecnici(shift_hours)
                     if cap > 0:
-                        target_days = int(math.ceil(task.W_j / (cap * 6.0)))
+                        target_days = int(math.ceil(task.W_j / (cap * shift_hours)))
             if target_days <= 0:
                 target_days = len(task_dates[tid]) or 1
                 

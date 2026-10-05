@@ -268,6 +268,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                     logger.debug("[OPTIMIZATION] reused formatted_results")
                 else:
                     logger.debug("[OPTIMIZATION] recomputed formatted_results")
+                    logger.debug(f"[HMAX_PROGRESS] path=optimize_fallback h_max={req.settings.H_max}")
                     formatted = align_schedule_to_matrix(
                         raw_schedule, 
                         completed_ids, 
@@ -275,7 +276,8 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                         result["horizon_days"],
                         tasks=result.get("tasks"),
                         n_max=result.get("n_max", 10),
-                        techs_available=result.get("techs_available", [])
+                        techs_available=result.get("techs_available", []),
+                        h_max=req.settings.H_max
                     )
                 # Calcolo working_days_needed e working_days_planned per il payload di risposta
                 days_per_task = {}
@@ -695,13 +697,15 @@ async def recompute_planning(request: RecomputeRequest):
         completed_ids = list(set(completed_ids))
         
         # Allineamento schedule
+        logger.debug(f"[HMAX_PROGRESS] path=recompute h_max={request.settings.H_max}")
         formatted = align_schedule_to_matrix(
             raw_schedule,
             completed_ids,
             request.start_date,
             horizon_days,
             tasks=request.tasks,
-            n_max=request.settings.N_max
+            n_max=request.settings.N_max,
+            h_max=request.settings.H_max
         )
         
         # Calcolo progress
