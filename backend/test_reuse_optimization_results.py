@@ -5,7 +5,7 @@ import logging
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from models import OptimizationRequest, GlobalSettings, TaskInput, CapacityModifier
+from models import OptimizationRequest, GlobalSettings, TaskInput, CapacityModifier, OvertimeConfig
 from services.job_manager import job_manager, JobStatus
 import asyncio
 from fastapi import BackgroundTasks
@@ -70,5 +70,383 @@ def test_reuse_flow():
     print("PASS: Verified 'reused' in logs for both formatted_results and kpis!")
     print(f"Job completed successfully: {jid}")
 
+
+def test_trasferta_closure_overtime_contract():
+    """Test di contratto: una trasferta fissa su un feriale con
+    chiusura_aziendale=True e straordinario da 3 tecnici deve
+    completare il job senza BackendConsistencyError.
+
+    Il bug è in main.py is_date_workable che controlla
+    chiusura_aziendale PRIMA di straordinario, restituendo False
+    anche se il giorno è riaperto con overtime. Questo fa fallire
+    il post-processing della trasferta con BackendConsistencyError.
+    """
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    # ── Parametri comuni ──
+    task_id = "Trasferta_Closure_Test"
+    reopened_date = "2026-05-08"  # venerdì, offset 7 da 2026-05-01
+    h_max = 8.0
+    n_max = 3
+
+    # Task trasferta da 1 giorno: W_j=8.0 con N_max_local_j=1 → 1 giorno pieno
+    task = TaskInput(
+        ID_Task=task_id,
+        W_j=h_max,
+        Due_Date="2026-05-30",
+        N_max_local_j=1,
+        IsFixed=True,
+        StartDate_User_j=reopened_date,
+        Max_Deviation_j=0,
+        IsTrasferta=True,
+        IsStandby=False,
+    )
+
+    settings = {
+        "N_max": n_max,
+        "N_vans": 2,
+        "H_max": h_max,
+        "max_time_in_seconds": 60,
+    }
+
+    # ── Scenario A: giorno aperto, nessun modifier ──
+    payload_control = {
+        "start_date": "2605",
+        "settings": settings,
+        "tasks": [task.model_dump(by_alias=True)],
+        "capacity_modifiers": [],
+    }
+
+    post_a = client.post("/optimize", json=payload_control)
+    assert post_a.status_code == 200, f"POST /optimize (A) fallita: {post_a.text}"
+    jid_a = post_a.json()["job_id"]
+
+    status_a = client.get(f"/status/{jid_a}")
+    assert status_a.status_code == 200
+    job_a = status_a.json()
+    control_status = job_a.get("status")
+
+    # Scenario A deve completarsi (sanity del test)
+    assert control_status in [
+        JobStatus.DONE, JobStatus.OPTIMAL, JobStatus.FEASIBLE,
+    ], f"Scenario A non terminale: {control_status}"
+
+    # Verifica che la trasferta sia pianificata sulla data fissa
+    sched_a = job_a.get("schedule") or []
+    dates_a = {e["date"] for e in sched_a if e["task_id"] == task_id}
+    assert reopened_date in dates_a, (
+        f"Scenario A: trasferta non pianificata sul {reopened_date}. Date: {dates_a}"
+    )
+
+    # ── Scenario B: chiusura + straordinario sullo stesso giorno ──
+    modifier_reopened = CapacityModifier(
+        date=reopened_date,
+        chiusura_aziendale=True,
+        straordinario=OvertimeConfig(num_tecnici=3, mezza_giornata=False),
+    )
+
+    payload_reopened = {
+        "start_date": "2605",
+        "settings": settings,
+        "tasks": [task.model_dump(by_alias=True)],
+        "capacity_modifiers": [modifier_reopened.model_dump(by_alias=True)],
+    }
+
+    post_b = client.post("/optimize", json=payload_reopened)
+    assert post_b.status_code == 200, f"POST /optimize (B) fallita: {post_b.text}"
+    jid_b = post_b.json()["job_id"]
+
+    status_b = client.get(f"/status/{jid_b}")
+    assert status_b.status_code == 200
+    job_b = status_b.json()
+    reopened_status = job_b.get("status")
+
+    # Determina lo schedule e la causa di fallimento
+    sched_b = job_b.get("schedule") or []
+    reopened_day_assignments = [
+        e for e in sched_b
+        if e.get("task_id") == task_id and e.get("date") == reopened_date
+    ]
+    scheduled_on_reopened = len(reopened_day_assignments) > 0
+    reopened_day_hours = sum(e.get("hours", 0.0) for e in reopened_day_assignments)
+
+    error_msg = job_b.get("error") or ""
+    if reopened_status in [JobStatus.DONE, JobStatus.OPTIMAL, JobStatus.FEASIBLE]:
+        failure_stage = "none"
+    elif "Cantiere trasferta" in error_msg and "continuità" in error_msg:
+        failure_stage = "postprocess"
+    elif reopened_status in ["INFEASIBLE", "MODEL_INVALID", "TIMEOUT", "UNKNOWN"]:
+        failure_stage = "solver"
+    else:
+        failure_stage = "other"
+
+    # ── LOG ──
+    print(
+        f"[TRASFERTA_CLOSURE_CONTRACT]\n"
+        f"control_status={control_status}\n"
+        f"reopened_status={reopened_status}\n"
+        f"scheduled_on_reopened_day={'yes' if scheduled_on_reopened else 'no'}\n"
+        f"reopened_day_hours={reopened_day_hours}\n"
+        f"failure_stage={failure_stage}",
+        flush=True,
+    )
+
+    # ── Asserzioni ──
+    assert control_status in [
+        JobStatus.DONE, JobStatus.OPTIMAL, JobStatus.FEASIBLE,
+    ], f"Controllo non risolvibile: {control_status}"
+
+    assert reopened_status in [
+        JobStatus.DONE, JobStatus.OPTIMAL, JobStatus.FEASIBLE,
+    ], (
+        f"Scenario B (chiusura+straordinario): atteso job completato, "
+        f"ottenuto status={reopened_status} error={error_msg!r} "
+        f"failure_stage={failure_stage}"
+    )
+
+    assert scheduled_on_reopened, (
+        f"Scenario B: task {task_id} non assegnato sulla data riaperta {reopened_date}. "
+        f"Date nello schedule: {[e.get('date') for e in sched_b]}"
+    )
+
+    assert reopened_day_hours > 0.0, (
+        f"Scenario B: ore sulla data riaperta {reopened_date} devono essere positive, ottenuto {reopened_day_hours}"
+    )
+
+    all_reopened_assignments = [e for e in sched_b if e.get("date") == reopened_date]
+    distinct_techs_reopened = {e.get("technician_id") for e in all_reopened_assignments}
+    total_hours_reopened = sum(e.get("hours", 0.0) for e in all_reopened_assignments)
+    overtime_tech_limit = modifier_reopened.straordinario.num_tecnici
+    assert len(distinct_techs_reopened) <= overtime_tech_limit, (
+        f"Scenario B: tecnici impiegati sulla data riaperta ({len(distinct_techs_reopened)}) "
+        f"superano il limite di straordinario ({overtime_tech_limit})"
+    )
+    assert total_hours_reopened <= overtime_tech_limit * h_max, (
+        f"Scenario B: ore totali sulla data riaperta ({total_hours_reopened}) "
+        f"superano la capacità massima straordinaria ({overtime_tech_limit * h_max})"
+    )
+
+
+def test_optimize_weekday_overtime_http_422():
+    """Verifica che POST /optimize rifiuti con 422 uno straordinario su feriale aperto."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from services.job_manager import job_manager
+
+    client = TestClient(app)
+
+    # 1. Payload invalido: mercoledì 2026-05-13 (feriale ordinario aperto) con straordinario
+    payload_invalid = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 2,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [
+            {
+                "ID_Task": "Task_HTTP_Test",
+                "W_j": 8.0,
+                "Due_Date": "2026-05-30",
+                "N_max_local_j": 1,
+                "IsStandby": False,
+            }
+        ],
+        "capacity_modifiers": [
+            {
+                "date": "2026-05-13",
+                "chiusura_aziendale": False,
+                "straordinario": {
+                    "num_tecnici": 3,
+                    "mezza_giornata": False,
+                },
+            }
+        ],
+    }
+
+    # Conta i job prima della richiesta per verificare che nessun job venga creato
+    job_count_before = len(job_manager.jobs)
+
+    resp_invalid = client.post("/optimize", json=payload_invalid)
+    weekday_open_status = resp_invalid.status_code
+
+    # Verifica assenza di job creato
+    job_count_after = len(job_manager.jobs)
+    assert job_count_after == job_count_before, (
+        f"Richiesta 422 non deve creare alcun job nel job_manager (prima={job_count_before}, dopo={job_count_after})"
+    )
+
+    # 2. Controllo positivo: medesimo payload SENZA straordinario (schema valido)
+    payload_control = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 2,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [
+            {
+                "ID_Task": "Task_HTTP_Test",
+                "W_j": 8.0,
+                "Due_Date": "2026-05-30",
+                "N_max_local_j": 1,
+                "IsStandby": False,
+            }
+        ],
+        "capacity_modifiers": [
+            {
+                "date": "2026-05-13",
+                "chiusura_aziendale": False,
+                "tecnico_indisponibile": 1,
+            }
+        ],
+    }
+
+    resp_control = client.post("/optimize", json=payload_control)
+    control_status = resp_control.status_code
+
+    # Log richiesto dal contratto
+    print(
+        f"[OVERTIME_HTTP_CONTRACT]\n"
+        f"route=optimize\n"
+        f"weekday_open_status={weekday_open_status}\n"
+        f"control_status={control_status}",
+        flush=True,
+    )
+
+    # Asserzioni
+    assert weekday_open_status == 422, f"Atteso status 422 per /optimize con straordinario feriale aperto, ottenuto {weekday_open_status}"
+    assert control_status == 200, (
+        f"Atteso status 200 per il controllo positivo /optimize, ottenuto {control_status}: {resp_control.text}"
+    )
+
+    err_details = resp_invalid.json().get("detail", [])
+    has_capacity_err = any(
+        "capacity_modifiers" in loc or "straordinario" in str(err)
+        for err in err_details
+        for loc in [err.get("loc", [])]
+    )
+    assert has_capacity_err, f"L'errore 422 deve attribuire il problema a capacity_modifiers/straordinario: {err_details}"
+
+
+def test_recompute_weekday_overtime_http_422():
+    """Verifica che POST /recompute rifiuti con 422 uno straordinario su feriale aperto."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    task_id = "Task_Recompute_HTTP_Test"
+    # 1. Payload invalido: mercoledì 2026-05-13 con straordinario
+    payload_invalid = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 2,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [
+            {
+                "ID_Task": task_id,
+                "W_j": 8.0,
+                "Due_Date": "2026-05-30",
+                "N_max_local_j": 1,
+                "IsStandby": False,
+            }
+        ],
+        "capacity_modifiers": [
+            {
+                "date": "2026-05-13",
+                "chiusura_aziendale": False,
+                "straordinario": {
+                    "num_tecnici": 3,
+                    "mezza_giornata": False,
+                },
+            }
+        ],
+        "schedule": [
+            {
+                "task_id": task_id,
+                "technician_id": "T1",
+                "date": "2026-05-04",
+                "hours": 8.0,
+            }
+        ],
+    }
+
+    resp_invalid = client.post("/recompute", json=payload_invalid)
+    weekday_open_status = resp_invalid.status_code
+
+    # 2. Controllo positivo: medesimo payload SENZA straordinario (schema valido)
+    payload_control = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 2,
+            "N_vans": 1,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [
+            {
+                "ID_Task": task_id,
+                "W_j": 8.0,
+                "Due_Date": "2026-05-30",
+                "N_max_local_j": 1,
+                "IsStandby": False,
+            }
+        ],
+        "capacity_modifiers": [
+            {
+                "date": "2026-05-13",
+                "chiusura_aziendale": False,
+                "tecnico_indisponibile": 1,
+            }
+        ],
+        "schedule": [
+            {
+                "task_id": task_id,
+                "technician_id": "T1",
+                "date": "2026-05-04",
+                "hours": 8.0,
+            }
+        ],
+    }
+
+    resp_control = client.post("/recompute", json=payload_control)
+    control_status = resp_control.status_code
+
+    # Log richiesto dal contratto
+    print(
+        f"[OVERTIME_HTTP_CONTRACT]\n"
+        f"route=recompute\n"
+        f"weekday_open_status={weekday_open_status}\n"
+        f"control_status={control_status}",
+        flush=True,
+    )
+
+    # Asserzioni
+    assert weekday_open_status == 422, f"Atteso status 422 per /recompute con straordinario feriale aperto, ottenuto {weekday_open_status}"
+    assert control_status == 200, (
+        f"Atteso status 200 per il controllo positivo /recompute, ottenuto {control_status}: {resp_control.text}"
+    )
+
+    err_details = resp_invalid.json().get("detail", [])
+    has_capacity_err = any(
+        "capacity_modifiers" in loc or "straordinario" in str(err)
+        for err in err_details
+        for loc in [err.get("loc", [])]
+    )
+    assert has_capacity_err, f"L'errore 422 deve attribuire il problema a capacity_modifiers/straordinario: {err_details}"
+
+
 if __name__ == "__main__":
     test_reuse_flow()
+    test_trasferta_closure_overtime_contract()
+    test_optimize_weekday_overtime_http_422()
+    test_recompute_weekday_overtime_http_422()

@@ -113,8 +113,16 @@ class SolverContext:
         date_str = date.strftime("%Y-%m-%d")
         mod = self.capacity_modifiers.get(date_str)
         
-        # 1. Chiusura Aziendale (Priorità assoluta)
+        # 1. Chiusura Aziendale
         if mod and mod.chiusura_aziendale:
+            if mod.straordinario:
+                day_n_max = mod.straordinario.num_tecnici
+                day_h_max_scaled = h_max_scaled
+                if mod.straordinario.mezza_giornata:
+                    day_h_max_scaled //= 2
+                half_day_str = "true" if mod.straordinario.mezza_giornata else "false"
+                print(f"[DAILY_LIMITS] mode=closed_overtime techs={day_n_max} half_day={half_day_str}")
+                return day_n_max, day_h_max_scaled
             return 0, 0
             
         # 2. Straordinario (Override totale)

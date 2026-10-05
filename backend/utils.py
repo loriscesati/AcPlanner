@@ -399,11 +399,22 @@ def calculate_kpis_python(
         mod = mods_map.get(dt_str)
         is_weekend = dt.weekday() >= 5
         is_closed = mod.chiusura_aziendale if mod else False
+        planned_day = slots_by_day.get(dt_str, 0)
 
         if is_closed:
+            if mod and mod.straordinario:
+                day_available = mod.straordinario.num_tecnici
+                logger.debug(
+                    f"[KPI_CAPACITY] mode=closed_overtime techs={day_available} month_scope=M1"
+                )
+                available_tech_slots += day_available
+                planned_tech_slots += planned_day
+                if planned_day > day_available:
+                    overbooked_days += 1
+                    logger.warning(
+                        f"[KPI] overbooking giorno={dt_str}: pianificati={planned_day} disponibili={day_available}"
+                    )
             continue
-
-        planned_day = slots_by_day.get(dt_str, 0)
 
         if is_weekend:
             # Weekend: disponibili solo se c'è straordinario

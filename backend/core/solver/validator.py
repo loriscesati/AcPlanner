@@ -285,7 +285,18 @@ class SolverValidator:
                     mod = mods_map.get(dt_str)
                     is_weekend = curr_dt.weekday() >= 5
                     is_closed = mod.chiusura_aziendale if mod else False
-                    if not is_closed and not (is_weekend and not (mod and mod.straordinario)):
+                    has_overtime = bool(mod and mod.straordinario and mod.straordinario.num_tecnici > 0)
+
+                    if is_closed:
+                        is_workable = has_overtime
+                        if is_workable:
+                            logger.debug("[INFEASIBILITY_DAY] mode=closed_overtime consumed=true")
+                    elif is_weekend:
+                        is_workable = has_overtime
+                    else:
+                        is_workable = True
+
+                    if is_workable:
                         techs_day = req_vec[d_count]
                         if dt_str not in date_usage:
                             date_usage[dt_str] = {'techs': 0, 'vans': 0, 'tasks': []}
@@ -299,7 +310,16 @@ class SolverValidator:
             mod = mods_map.get(dt_str)
             assenti = (mod.tecnico_indisponibile if mod else 0)
             in_demo = (mod.demo if mod else 0)
-            avail_techs = max(0, n_max - assenti - in_demo)
+
+            try:
+                dt_obj = datetime.datetime.strptime(dt_str, "%Y-%m-%d")
+                avail_techs, _ = self.ctx.get_daily_limits(dt_obj, int(h_max * self.ctx.scale), n_max)
+            except Exception:
+                logger.exception("[INFEASIBILITY_CAPACITY_ERROR]")
+                raise
+
+            if mod and mod.chiusura_aziendale and mod.straordinario:
+                logger.debug(f"[INFEASIBILITY_CAPACITY] mode=closed_overtime available={avail_techs} required={usage['techs']}")
 
             if usage['vans'] > n_vans:
                 hints.append(

@@ -1,5 +1,6 @@
-from pydantic import BaseModel, Field, validator, root_validator, AliasChoices
+from pydantic import BaseModel, Field, validator, root_validator, AliasChoices, model_validator
 from typing import List, Optional, NamedTuple, Any, Dict
+import datetime
 import logging
 import math
 
@@ -404,6 +405,25 @@ class CapacityModifier(BaseModel):
     meccanico: int = 0
     demo: int = 0
     straordinario: Optional[OvertimeConfig] = None
+
+    @model_validator(mode='after')
+    def validate_overtime_allowed(self) -> 'CapacityModifier':
+        if self.straordinario is not None:
+            is_weekend = False
+            try:
+                dt = datetime.datetime.strptime(self.date, "%Y-%m-%d")
+                is_weekend = dt.weekday() >= 5
+            except Exception:
+                logger.debug("[OVERTIME_VALIDATION] rejected=invalid_date_format")
+                raise ValueError(f"Formato data non valido per straordinario: {self.date}")
+
+            if not is_weekend and not self.chiusura_aziendale:
+                logger.debug("[OVERTIME_VALIDATION] rejected=weekday_open")
+                raise ValueError(
+                    f"Lo straordinario non è consentito su un feriale ordinario aperto ({self.date}). "
+                    f"È consentito solo nei weekend o con chiusura aziendale attiva."
+                )
+        return self
 
 
 class OptimizationRequest(BaseModel):

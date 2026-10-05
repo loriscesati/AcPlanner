@@ -104,6 +104,14 @@ class ScheduleExtractor:
                 is_weekend = dt.weekday() >= 5
                 is_closed = mod.chiusura_aziendale if mod else False
                 if is_closed:
+                    if mod and mod.straordinario:
+                        avail = mod.straordinario.num_tecnici
+                        planned = min(slots_by_day.get(dt_str, 0), avail)
+                        available_tech_slots += avail
+                        planned_tech_slots += planned
+                        logger.debug(
+                            f"[EXTRACTOR_IDLE] mode=closed_overtime available={avail} planned_clamped={planned}"
+                        )
                     continue
                 if is_weekend:
                     if mod and mod.straordinario:

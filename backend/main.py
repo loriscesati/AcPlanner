@@ -232,6 +232,9 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 date_str = date_obj.strftime("%Y-%m-%d")
                 mod = modifiers_dict.get(date_str)
                 if mod and mod.chiusura_aziendale:
+                    if mod.straordinario and mod.straordinario.num_tecnici > 0:
+                        logger.debug("[TRASFERTA_WORKABLE] mode=closed_overtime workable=true")
+                        return True
                     return False
                 if mod and mod.straordinario:
                     return mod.straordinario.num_tecnici > 0
