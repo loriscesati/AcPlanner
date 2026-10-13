@@ -631,9 +631,10 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                     tasks=tasks_info,
                     metrics=result.get("solver_result"),
                     kpis=kpis,
-                    gantt_grid=gantt_grid
+                    gantt_grid=gantt_grid,
+                    solverDiagnostics=solver_diagnostics
                 )
-                job_manager.jobs[jid]["solverDiagnostics"] = solver_diagnostics
+                logger.debug("[JOB_DIAGNOSTICS] action=update_requested")
         except BackendConsistencyError as bce:
             logger.error(f"[JOB-CONSISTENCY-ERROR] job={jid}: {bce.message}")
             job_manager.update_job(jid, status=JobStatus.FAILED, error=bce.message)

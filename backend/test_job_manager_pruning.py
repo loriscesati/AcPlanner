@@ -83,5 +83,111 @@ def test_pruning_and_memory():
 
     print("ALL PRUNING AND MEMORY TESTS PASSED!")
 
+
+def test_solver_diagnostics_lifecycle():
+    """
+    Caratterizza la persistenza di solverDiagnostics sul job completato e il
+    comportamento quando il job è full, pruned o missing (rimosso da history).
+    """
+    jm = JobManager()
+    jm.max_jobs_history = 4
+    jm.keep_full_payload_jobs = 1
+
+    dummy_diagnostics = {
+        "status": "OPTIMAL",
+        "wall_time": 0.05,
+        "branches": 42,
+        "conflicts": 0,
+    }
+
+    # 1. Stato FULL: job terminale non potato
+    jid1 = jm.create_job()
+    exc_full = False
+    try:
+        jm.update_job(
+            jid1,
+            status=JobStatus.DONE,
+            progress=100,
+            solverDiagnostics=dummy_diagnostics,
+        )
+    except Exception:
+        exc_full = True
+
+    job_full = jm.get_job(jid1)
+    diag_full = (
+        job_full is not None
+        and job_full.get("solverDiagnostics") == dummy_diagnostics
+    )
+    print(
+        f"[JOB_DIAGNOSTICS_TEST] state=full "
+        f"diagnostics_present={'true' if diag_full else 'false'} "
+        f"exception={'true' if exc_full else 'false'}"
+    )
+    assert not exc_full, "update_job non deve sollevare eccezioni su job valido"
+    assert diag_full, "solverDiagnostics deve essere conservato nel job terminale"
+
+    # 2. Stato PRUNED: job potato da nuovi calcoli successivi
+    for _ in range(2):
+        other_jid = jm.create_job()
+        jm.update_job(other_jid, status=JobStatus.DONE)
+
+    job_pruned = jm.get_job(jid1)
+    assert job_pruned is not None, "jid1 deve essere ancora presente nella history"
+    assert job_pruned.get("pruned") is True, "jid1 deve risultare potato (pruned=True)"
+
+    # Tentativo tardivo di update_job con solverDiagnostics su job potato
+    exc_pruned = False
+    try:
+        jm.update_job(jid1, solverDiagnostics={"branches": 99999})
+    except Exception:
+        exc_pruned = True
+
+    job_pruned_after = jm.get_job(jid1)
+    diag_pruned = (
+        job_pruned_after is not None
+        and job_pruned_after.get("solverDiagnostics") is not None
+    )
+    print(
+        f"[JOB_DIAGNOSTICS_TEST] state=pruned "
+        f"diagnostics_present={'true' if diag_pruned else 'false'} "
+        f"exception={'true' if exc_pruned else 'false'}"
+    )
+    assert not exc_pruned, "update_job non deve fallire su job potato"
+    assert not diag_pruned, "update_job su job potato non deve reinserire solverDiagnostics"
+
+    # 3. Stato MISSING: job del tutto rimosso dalla cronologia per superamento max_jobs_history
+    for _ in range(10):
+        evict_jid = jm.create_job()
+        jm.update_job(evict_jid, status=JobStatus.DONE)
+
+    assert jm.get_job(jid1) is None, "jid1 deve essere stato completamente rimosso dalla history"
+
+    exc_missing = False
+    try:
+        jm.update_job(jid1, solverDiagnostics={"branches": 99999})
+    except Exception:
+        exc_missing = True
+
+    diag_missing = False
+    print(
+        f"[JOB_DIAGNOSTICS_TEST] state=missing "
+        f"diagnostics_present={'true' if diag_missing else 'false'} "
+        f"exception={'true' if exc_missing else 'false'}"
+    )
+    assert not exc_missing, "update_job non deve sollevare KeyError su job rimosso"
+
+    # 4. Verifica deterministica del pattern di scrittura diretta stile main.py (jobs[jid]["solverDiagnostics"] = ...)
+    direct_write_key_error = False
+    try:
+        jm.jobs[jid1]["solverDiagnostics"] = dummy_diagnostics
+    except KeyError:
+        direct_write_key_error = True
+
+    assert direct_write_key_error, (
+        "La scrittura diretta jm.jobs[jid]['solverDiagnostics'] = ... DEVE sollevare KeyError su job mancante"
+    )
+
+
 if __name__ == "__main__":
     test_pruning_and_memory()
+    test_solver_diagnostics_lifecycle()
