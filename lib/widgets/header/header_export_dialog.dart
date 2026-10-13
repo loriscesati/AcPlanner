@@ -5,7 +5,6 @@ import 'package:file_picker/file_picker.dart';
 import '../../state/solver_state.dart';
 import '../../state/data_state.dart';
 import '../../state/app_config_state.dart';
-import '../../state/layout_state.dart';
 import '../../state/scenario_state.dart';
 import '../../core/app_logger.dart';
 import '../shared/dialog_frame.dart';
@@ -145,7 +144,6 @@ class HeaderExportHandler {
 
       final data = context.read<DataState>();
       final solver = context.read<SolverState>();
-      final layout = context.read<LayoutState>();
       final scenarioState = context.read<ScenarioState>();
 
       final resultPaths = await scenarioState.exportData(
@@ -154,13 +152,13 @@ class HeaderExportHandler {
         tasks: data.tasks,
         schedule: solver.schedule,
         modifiers: data.modifiers,
-        saturationPercentage: solver.kpiResult.saturationIndex / 100.0,
-        completionPercentage: solver.kpiResult.completionRate,
-        completedProjectsCount: solver.kpiResult.completedTasks,
-        totalProjectsCount: solver.kpiResult.totalProjects,
-        totalNeededDays: solver.kpiResult.totalNeededDays,
-        totalPlannedDays: solver.kpiResult.totalPlannedDays,
-        projects: layout.projects,
+        saturationPercentage: solver.saturationPercentage,
+        completionPercentage: solver.completionPercentage,
+        completedProjectsCount: solver.completedTasksCount,
+        totalProjectsCount: solver.totalProjectsCount,
+        totalNeededDays: solver.totalNeededDays,
+        totalPlannedDays: solver.totalPlannedDays,
+        projects: solver.projects,
         nMax: context.read<AppConfigState>().nMax,
       );
 

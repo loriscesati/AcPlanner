@@ -5,7 +5,7 @@ import time
 from typing import Dict, List, Any
 from ortools.sat.python import cp_model
 
-from models import OptimizationRequest
+from models import OptimizationRequest, SOLVER_SETTINGS_REGISTRY
 from core.config import settings
 from services.job_manager import job_manager
 
@@ -249,7 +249,8 @@ class PlanningSolver:
         print(env_msg, flush=True)
 
         solver = cp_model.CpSolver()
-        timeout = float(self.ctx.request.settings.max_time_in_seconds or 60.0)
+        default_timeout = float(SOLVER_SETTINGS_REGISTRY["max_time_in_seconds"]["default"])
+        timeout = float(self.ctx.request.settings.max_time_in_seconds or default_timeout)
         solver.parameters.max_time_in_seconds = timeout
         solver.parameters.relative_gap_limit = self.ctx.request.settings.relative_gap_limit
         

@@ -2,6 +2,7 @@ import datetime
 from ortools.sat.python import cp_model
 from core.logger import get_logger
 from core.solver.context import SolverContext
+from core.solver.time_utils import get_first_month_days, group_workable_days_by_iso_week
 
 logger = get_logger('MODEL')
 
@@ -22,15 +23,6 @@ class ModelBuilder:
         self._create_variables_and_constraints()
         self._create_block_metrics()
         self._create_week_homogeneity_vars()
-
-        # Euristica: riempimento cronologico
-        all_start_vars = list(self.ctx.workable_start_vars.values())
-        if all_start_vars:
-            self.ctx.model.AddDecisionStrategy(
-                all_start_vars,
-                cp_model.CHOOSE_LOWEST_MIN,
-                cp_model.SELECT_MIN_VALUE
-            )
 
         logger.info("[MODEL] Modello Minimal costruito.")
 
@@ -61,33 +53,6 @@ class ModelBuilder:
         self.ctx.task_demands = {}
         self.ctx.gap_duration_vars = {}
         
-        # --- PRECOMPUTO SATURAZIONE MATEMATICA PER CONSENSO ALLA FRAMMENTAZIONE ---
-        W = len(sorted_workable)
-        fixed_capacity_usage = {w: 0 for w in range(W)}
-        for t2_idx, t2 in enumerate(self.ctx.request.tasks):
-            if getattr(t2, 'IsFixed', False) and getattr(t2, 'StartDate_User_j', None):
-                t2_pt = self.ctx.get_processed_task(t2)
-                if t2_pt.fixed_cal_idx is not None:
-                    try:
-                        start_w = sorted_workable.index(t2_pt.fixed_cal_idx)
-                        profile2 = self.ctx.task_profiles_v2[t2.ID_Task]
-                        cap_A = 0
-                        if profile2.days_pieni > 0:
-                            if t2.custom_vector is not None:
-                                valid_vector = [x for x in t2.custom_vector if x > 0]
-                                cap_A = valid_vector[0] if valid_vector else 1
-                            else:
-                                cap_A = t2.get_cap_tecnici(h_max)
-                                if cap_A <= 0: cap_A = 1
-                        demands = {'A': cap_A, 'B': profile2.tecnici_residuo if profile2.has_residuo else 0}
-                        for i in range(profile2.days_pieni):
-                            if start_w + i < W:
-                                fixed_capacity_usage[start_w + i] += demands['A']
-                        if profile2.has_residuo and start_w + profile2.days_pieni < W:
-                            fixed_capacity_usage[start_w + profile2.days_pieni] += demands['B']
-                    except ValueError:
-                        pass
-        # -------------------------------------------------------------------------
 
         for t_idx, task in enumerate(self.ctx.request.tasks):
             pt = self.ctx.get_processed_task(task)
@@ -617,11 +582,6 @@ class ModelBuilder:
                 
                 msg_base = f"[SPLIT-SEQ] base_task={base}"
                 msg_parts = f"[SPLIT-SEQ] part_a={id_a} part_b={id_b}"
-                msg_axis = f"[SPLIT-SEQ] time_axis=workable"
-                msg_created = f"[SPLIT-SEQ] precedence_constraint_created=true"
-                msg_dir = f"[SPLIT-SEQ] precedence_direction=A_BEFORE_B_WITH_GAP_LIMIT_7"
-                msg_owner = f"[SPLIT-SEQ] helper_owner=model_builder.py"
-                msg_status = f"[SPLIT-SEQ] final_status=OK"
                 
                 logger.info(f"{msg_base} | {msg_parts} | time_axis=workable | contiguity=flexible_gap_limit_7 | precedence_created=True")
             else:
@@ -671,7 +631,6 @@ class ModelBuilder:
             gap_dur_B = model.NewIntVar(0, W, f'gap_dur_B_{t_idx}')
 
             if days_pieni > 0:
-                w_start_A1 = self.ctx.start_A_vars[t_idx]
                 w_end_A1 = self.ctx.end_A_vars[t_idx]
                 w_start_A2 = self.ctx.start_A2_vars[t_idx]
                 w_end_A2 = self.ctx.end_A2_vars[t_idx]
@@ -729,8 +688,7 @@ class ModelBuilder:
             self.ctx.num_blocks[t_idx] = num_blocks
 
             # --- RILEVAMENTO SPEZZAMENTO CROSS-MESE ---
-            import calendar
-            first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
+            first_month_days = get_first_month_days(self.ctx.start_date)
 
             starts_m1 = model.NewBoolVar(f'starts_m1_{t_idx}')
             ends_m2 = model.NewBoolVar(f'ends_m2_{t_idx}')
@@ -789,21 +747,13 @@ class ModelBuilder:
         La taglia di un cantiere è definita come la somma degli elementi del suo vettore squadre.
         """
         start_date = self.ctx.start_date
-        first_month = start_date.month
-        first_year = start_date.year
-        fence = self.ctx.fence_day_index
-        h_max = self.ctx.request.settings.H_max
 
         # Raggruppa i giorni workable del primo mese per settimana ISO
-        weeks = {}
-        for d in self.ctx.workable_days_set:
-            curr_date = start_date + datetime.timedelta(days=d)
-            if curr_date.month != first_month or curr_date.year != first_year:
-                continue
-            if d < fence:
-                continue
-            iso_year, iso_week, _ = curr_date.isocalendar()
-            weeks.setdefault((iso_year, iso_week), []).append(d)
+        weeks = group_workable_days_by_iso_week(
+            start_date,
+            self.ctx.workable_days_set,
+            fence_day_index=self.ctx.fence_day_index
+        )
 
         self.ctx.week_score_vars = []
         if len(weeks) < 2:
@@ -832,6 +782,7 @@ class ModelBuilder:
         self.ctx.max_homogeneity_deviation = max_possible_deviation
 
         # 3. Costruisci la variabile di deviazione per ciascuna settimana
+        processed_task_sizes = [self.ctx.get_processed_task(t).size_weight_j for t in self.ctx.request.tasks]
         for w_idx, (wk, day_indices) in enumerate(sorted(weeks.items())):
             iso_year, iso_week = wk
             week_work_per_task = []
@@ -876,8 +827,7 @@ class ModelBuilder:
             )
             self.ctx.week_score_vars.append(week_score)
 
-            task_sizes = [self.ctx.get_processed_task(t).size_weight_j for t in self.ctx.request.tasks]
-            week_total_size = sum(task_sizes[t_idx] for t_idx in week_task_indices)
+            week_total_size = sum(processed_task_sizes[t_idx] for t_idx in week_task_indices)
             week_mean_size = week_total_size / len(week_task_indices)
 
             from core.solver.debug_reporter import report_week_mean

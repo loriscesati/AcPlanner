@@ -3,6 +3,7 @@ import math
 from typing import Optional, NamedTuple
 from core.logger import get_logger
 from core.solver.context import SolverContext
+from core.solver.time_utils import parse_yymm_start_date, get_first_month_days, calculate_date_offset
 from models import TaskInput
 
 class TaskWorkProfileV2(NamedTuple):
@@ -189,8 +190,7 @@ class Preprocessor:
         assert total_tasks_out == total_tasks_in, f"Il numero di task in uscita ({total_tasks_out}) deve coincidere esattamente con quello in ingresso ({total_tasks_in}) poiche l'autosplit è disabilitato."
 
         # Calcolo valore medio mensile del secondo mese (per task residui)
-        import calendar
-        first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
+        first_month_days = get_first_month_days(self.ctx.start_date)
         
         residual_tasks = []
         for task in self.ctx.request.tasks:
@@ -440,9 +440,7 @@ class Preprocessor:
 
     def _calculate_horizon(self):
         # YYMM -> Month start
-        yy = int(self.ctx.request.start_date[:2])
-        mm = int(self.ctx.request.start_date[2:])
-        self.ctx.start_date = datetime.datetime(2000 + yy, mm, 1)
+        self.ctx.start_date = parse_yymm_start_date(self.ctx.request.start_date)
         
         # Orizzonte temporale impostato a 45 giorni precisi (1 mese + 15 giorni cuscinetto)
         self.ctx.horizon_days = 45
@@ -479,8 +477,7 @@ class Preprocessor:
             return
 
         try:
-            tf_dt = datetime.datetime.fromisoformat(self.ctx.request.settings.Time_Fence.split('T')[0])
-            self.ctx.fence_day_index = max(0, (tf_dt - self.ctx.start_date).days)
+            self.ctx.fence_day_index = max(0, calculate_date_offset(self.ctx.start_date, self.ctx.request.settings.Time_Fence))
         except Exception as e:
             logger.warning(f"Errore parsing Time Fence: {e}")
             return
@@ -534,8 +531,7 @@ class Preprocessor:
     def _get_fixed_day_offset(self, task: TaskInput) -> Optional[int]:
         if task.IsFixed and task.StartDate_User_j:
             try:
-                fixed_dt = datetime.datetime.fromisoformat(task.StartDate_User_j.split('T')[0])
-                val = (fixed_dt - self.ctx.start_date).days
+                val = calculate_date_offset(self.ctx.start_date, task.StartDate_User_j)
                 if val < 0:
                     task.Local_Priority_Boost = 10.0
                     return 0
@@ -550,8 +546,7 @@ class Preprocessor:
     def _get_due_day_offset(self, task: TaskInput) -> Optional[int]:
         if task.Due_Date:
             try:
-                due_dt = datetime.datetime.fromisoformat(task.Due_Date.split('T')[0])
-                return (due_dt - self.ctx.start_date).days
+                return calculate_date_offset(self.ctx.start_date, task.Due_Date)
             except Exception as parse_err:
                 logger.error(f"[PREPROCESS-DATE-ERROR] task={task.ID_Task} Due_Date={task.Due_Date} error={parse_err}")
                 if not hasattr(self.ctx, 'precheck_errors'):
@@ -581,8 +576,7 @@ class Preprocessor:
                 continue
 
             try:
-                requested_dt = datetime.datetime.fromisoformat(task.StartDate_User_j.split('T')[0])
-                cal_idx = (requested_dt - self.ctx.start_date).days
+                cal_idx = calculate_date_offset(self.ctx.start_date, task.StartDate_User_j)
                 
                 # 1. Caso fuori orizzonte
                 if cal_idx < 0 or cal_idx >= self.ctx.horizon_days:

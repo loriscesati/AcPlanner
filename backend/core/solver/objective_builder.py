@@ -2,8 +2,7 @@ import datetime
 from ortools.sat.python import cp_model
 from core.logger import get_logger
 from core.solver.context import SolverContext
-import calendar
-
+from core.solver.time_utils import get_first_month_days
 
 from models import SOLVER_SETTINGS_REGISTRY
 
@@ -12,7 +11,7 @@ logger = get_logger('OBJECTIVE')
 class ObjectiveBuilder:
     """
     ObjectiveBuilder con 5 pilastri configurabili da settings:
-      1. COMPLETION_BONUS & COMPACTION_PENALTY
+      1. COMPLETION_BONUS
       2. MULTI_BLOCK_PENALTY (LUT cubica precalcolata in ModelBuilder)
       3. HOURLY_BASE (Saturazione ore lavorate)
       4. WEEK_HOMOGENEITY_PENALTY & SECOND_MONTH_HOMOGENEITY_PENALTY
@@ -89,7 +88,7 @@ class ObjectiveBuilder:
         constants = SolverConstantsRegistry
         s = self.ctx.request.settings
         start_date = self.ctx.start_date
-        first_month_days = calendar.monthrange(start_date.year, start_date.month)[1]
+        first_month_days = get_first_month_days(start_date)
         bias = s.front_loading_bias
 
         multi_block_penalty_raw = self._get_setting_val(s, 'weight_multi_block_penalty', SOLVER_SETTINGS_REGISTRY['weight_multi_block_penalty']['default'])
@@ -121,7 +120,6 @@ class ObjectiveBuilder:
         terms = []
         self.ctx.objective_terms = {
             "obj_completion": [],
-            "obj_compaction": [],
             "obj_delay": [],
             "obj_perfect_fit": [],
             "obj_preferred_start": [],
@@ -139,6 +137,7 @@ class ObjectiveBuilder:
         if not hasattr(self.ctx, 'w_starts'):
             self.ctx.w_starts = self.ctx.start_cal_vars
 
+        all_task_sizes = {}
         for t_idx, task in enumerate(self.ctx.request.tasks):
             is_completed = self.ctx.is_completed[t_idx]
 
@@ -155,6 +154,7 @@ class ObjectiveBuilder:
                     vector.append(profile.tecnici_residuo)
             
             task_size = sum(vector)
+            all_task_sizes[t_idx] = task_size
             bonus_con_taglia = self.weights["COMPLETION_BONUS"] * task_size
             
             # Calcolo penalità dinamica di frammentazione (es. 40% del bonus di completamento)
@@ -309,19 +309,9 @@ class ObjectiveBuilder:
         # 4. WEEK_HOMOGENEITY_PENALTY (Deviazione taglie)
         # ─────────────────────────────────────────────
         week_score_vars = getattr(self.ctx, 'week_score_vars', [])
+        sum_sizes = sum(all_task_sizes.values())
         N = len(week_score_vars)
         if N >= 2:
-            # Calcolo di sum_sizes a fini di logging coerente
-            task_sizes = []
-            for task in self.ctx.request.tasks:
-                profile = self.ctx.task_profiles_v2[task.ID_Task]
-                cap = task.get_cap_tecnici(h_max)
-                if cap <= 0: cap = 1
-                vector = [cap] * profile.days_pieni
-                if profile.has_residuo:
-                    vector.append(profile.tecnici_residuo)
-                task_sizes.append(sum(vector))
-            sum_sizes = sum(task_sizes)
             mean_size_val = sum_sizes / max(1, len(self.ctx.request.tasks))
 
             max_possible_deviation = getattr(self.ctx, 'max_homogeneity_deviation', 1)
@@ -345,7 +335,7 @@ class ObjectiveBuilder:
         # 5. SECOND_MONTH_HOMOGENEITY_PENALTY (Mensile Aggregato)
         # ─────────────────────────────────────────────
         start_date = self.ctx.start_date
-        first_month_days = calendar.monthrange(start_date.year, start_date.month)[1]
+        first_month_days = get_first_month_days(start_date)
         second_month_days = [d for d in self.ctx.workable_days if d >= first_month_days]
         second_month_mean_ref = getattr(self.ctx, 'second_month_mean_size', 0.0)
 
@@ -362,14 +352,8 @@ class ObjectiveBuilder:
                 if not work_bools:
                     continue
 
-                # Calcolo taglia task
-                profile = self.ctx.task_profiles_v2[task.ID_Task]
-                cap = task.get_cap_tecnici(h_max)
-                if cap <= 0: cap = 1
-                vector = [cap] * profile.days_pieni
-                if profile.has_residuo:
-                    vector.append(profile.tecnici_residuo)
-                task_size = sum(vector)
+                # Taglia task ricavata dal dizionario precalcolato
+                task_size = all_task_sizes[t_idx]
 
                 diff_val = int(round((task_size - second_month_mean_ref) * 100))
                 active = self.ctx.model.NewBoolVar(f'sm_act_{t_idx}')

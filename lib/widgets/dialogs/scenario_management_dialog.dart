@@ -43,12 +43,20 @@ class ScenarioManagementDialog extends StatelessWidget {
                   children: [
                     Text(
                       "GESTIONE SCENARI E PROGRAMMI",
-                      style: TextStyle(fontFamily: 'Neuropol', fontWeight: FontWeight.bold, fontSize: 19),
+                      style: TextStyle(
+                        fontFamily: 'Neuropol',
+                        fontWeight: FontWeight.bold,
+                        fontSize: 19,
+                      ),
                     ),
                     SizedBox(height: 2),
                     Text(
                       "Salva, riapri e confronta i programmi di pianificazione del mese",
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.normal, color: Colors.grey),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.normal,
+                        color: Colors.grey,
+                      ),
                     ),
                   ],
                 ),
@@ -60,22 +68,40 @@ class ScenarioManagementDialog extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildSaveCurrentSection(context, dataState, solverState, configState, scenarioState),
+                _buildSaveCurrentSection(
+                  context,
+                  dataState,
+                  solverState,
+                  configState,
+                  scenarioState,
+                ),
                 const SizedBox(height: 16),
                 Expanded(
                   child: scenarioState.isLoading
                       ? const Center(child: CircularProgressIndicator())
                       : list.isEmpty
-                          ? _buildEmptyState(colorScheme)
-                          : ListView.builder(
-                              itemCount: list.length,
-                              itemBuilder: (context, index) {
-                                final scenario = list[index];
-                                final isSelected = scenarioState.selectedScenarioIdsForComparison.contains(scenario.id);
-                                final isActive = scenarioState.activeScenario?.id == scenario.id;
-                                return _buildScenarioTile(context, scenario, isSelected, isActive, scenarioState, dataState, solverState, configState);
-                              },
-                            ),
+                      ? _buildEmptyState(colorScheme)
+                      : ListView.builder(
+                          itemCount: list.length,
+                          itemBuilder: (context, index) {
+                            final scenario = list[index];
+                            final isSelected = scenarioState
+                                .selectedScenarioIdsForComparison
+                                .contains(scenario.id);
+                            final isActive =
+                                scenarioState.activeScenario?.id == scenario.id;
+                            return _buildScenarioTile(
+                              context,
+                              scenario,
+                              isSelected,
+                              isActive,
+                              scenarioState,
+                              dataState,
+                              solverState,
+                              configState,
+                            );
+                          },
+                        ),
                 ),
               ],
             ),
@@ -93,8 +119,13 @@ class ScenarioManagementDialog extends StatelessWidget {
               OutlinedButton(
                 onPressed: () => Navigator.pop(context),
                 style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 14,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
                 child: const Text("Chiudi"),
               ),
@@ -113,10 +144,19 @@ class ScenarioManagementDialog extends StatelessWidget {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: colorScheme.primary,
                   foregroundColor: Colors.white,
-                  disabledBackgroundColor: colorScheme.primary.withValues(alpha: 0.15),
-                  disabledForegroundColor: colorScheme.onSurface.withValues(alpha: 0.38),
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  disabledBackgroundColor: colorScheme.primary.withValues(
+                    alpha: 0.15,
+                  ),
+                  disabledForegroundColor: colorScheme.onSurface.withValues(
+                    alpha: 0.38,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 14,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   elevation: selectedCount >= 2 ? 4 : 0,
                 ),
               ),
@@ -142,7 +182,10 @@ class ScenarioManagementDialog extends StatelessWidget {
       decoration: BoxDecoration(
         color: colorScheme.primary.withValues(alpha: 0.03),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.primary.withValues(alpha: 0.15), width: 1.2),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.15),
+          width: 1.2,
+        ),
       ),
       child: Row(
         children: [
@@ -156,17 +199,26 @@ class ScenarioManagementDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  canSave 
+                  canSave
                       ? "Salva l'agenda, le assenze e i parametri correnti"
                       : "Carica prima un file Excel per salvare uno scenario",
-                  style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7)),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
                 ),
               ],
             ),
           ),
           ElevatedButton.icon(
             onPressed: (canSave && !state.isLoading)
-                ? () => _showSaveScenarioNameDialog(context, data, solver, config, state)
+                ? () => _showSaveScenarioNameDialog(
+                    context,
+                    data,
+                    solver,
+                    config,
+                    state,
+                  )
                 : null,
             icon: const Icon(Icons.add_rounded, size: 16),
             label: const Text("SALVA"),
@@ -174,7 +226,9 @@ class ScenarioManagementDialog extends StatelessWidget {
               backgroundColor: colorScheme.primary,
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
           ),
         ],
@@ -187,11 +241,18 @@ class ScenarioManagementDialog extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.schema_outlined, size: 48, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35)),
+          Icon(
+            Icons.schema_outlined,
+            size: 48,
+            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+          ),
           const SizedBox(height: 12),
           Text(
             "Nessuno scenario salvato",
-            style: TextStyle(fontWeight: FontWeight.bold, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7)),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+            ),
           ),
           const SizedBox(height: 4),
           const Text(
@@ -215,27 +276,38 @@ class ScenarioManagementDialog extends StatelessWidget {
     AppConfigState config,
   ) {
     final colorScheme = Theme.of(context).colorScheme;
-    final dateStr = "${scenario.createdAt.day}/${scenario.createdAt.month}/${scenario.createdAt.year} ${scenario.createdAt.hour.toString().padLeft(2, '0')}:${scenario.createdAt.minute.toString().padLeft(2, '0')}";
-    
-    // Mese di riferimento
-    final refStr = "${kItalianMonthsShort[scenario.referenceMonth.month - 1]} ${scenario.referenceMonth.year}";
+    final dateStr =
+        "${scenario.createdAt.day}/${scenario.createdAt.month}/${scenario.createdAt.year} ${scenario.createdAt.hour.toString().padLeft(2, '0')}:${scenario.createdAt.minute.toString().padLeft(2, '0')}";
 
-    final hasSchedule = scenario.schedule != null && scenario.schedule!.isNotEmpty;
+    // Mese di riferimento
+    final refStr =
+        "${kItalianMonthsShort[scenario.referenceMonth.month - 1]} ${scenario.referenceMonth.year}";
+
+    final hasSchedule =
+        scenario.schedule != null && scenario.schedule!.isNotEmpty;
 
     // Colori KPI
-    final satColor = scenario.saturationIndex >= 0.9 ? Colors.red[800]! : (scenario.saturationIndex >= 0.7 ? Colors.orange[800]! : Colors.green[800]!);
-    final compColor = scenario.completionRate >= 0.9 ? Colors.green[800]! : (scenario.completionRate >= 0.6 ? Colors.orange[800]! : Colors.red[800]!);
+    final satColor = scenario.saturationIndex >= 0.9
+        ? Colors.red[800]!
+        : (scenario.saturationIndex >= 0.7
+              ? Colors.orange[800]!
+              : Colors.green[800]!);
+    final compColor = scenario.completionRate >= 0.9
+        ? Colors.green[800]!
+        : (scenario.completionRate >= 0.6
+              ? Colors.orange[800]!
+              : Colors.red[800]!);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: isActive 
+        color: isActive
             ? colorScheme.primaryContainer.withValues(alpha: 0.1)
             : colorScheme.surfaceContainerLow.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isActive 
-              ? colorScheme.primary.withValues(alpha: 0.4) 
+          color: isActive
+              ? colorScheme.primary.withValues(alpha: 0.4)
               : colorScheme.outlineVariant.withValues(alpha: 0.4),
           width: isActive ? 1.5 : 1.0,
         ),
@@ -253,7 +325,7 @@ class ScenarioManagementDialog extends StatelessWidget {
               },
             ),
             const SizedBox(width: 8),
-            
+
             // Corpo metadati
             Expanded(
               child: Column(
@@ -267,7 +339,9 @@ class ScenarioManagementDialog extends StatelessWidget {
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
-                            color: isActive ? colorScheme.primary : colorScheme.onSurface,
+                            color: isActive
+                                ? colorScheme.primary
+                                : colorScheme.onSurface,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -276,15 +350,24 @@ class ScenarioManagementDialog extends StatelessWidget {
                       if (isActive) ...[
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: colorScheme.primary.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: colorScheme.primary.withValues(alpha: 0.3)),
+                            border: Border.all(
+                              color: colorScheme.primary.withValues(alpha: 0.3),
+                            ),
                           ),
                           child: Text(
                             "ATTIVO",
-                            style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                            style: TextStyle(
+                              fontSize: 8,
+                              fontWeight: FontWeight.bold,
+                              color: colorScheme.primary,
+                            ),
                           ),
                         ),
                       ],
@@ -293,27 +376,58 @@ class ScenarioManagementDialog extends StatelessWidget {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      Icon(Icons.calendar_today_rounded, size: 10, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6)),
+                      Icon(
+                        Icons.calendar_today_rounded,
+                        size: 10,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.6,
+                        ),
+                      ),
                       const SizedBox(width: 4),
-                      Text(
-                        "Mese: $refStr • Creato: $dateStr",
-                        style: TextStyle(fontSize: 10, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7)),
+                      Expanded(
+                        child: Text(
+                          "Mese: $refStr • Creato: $dateStr",
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: colorScheme.onSurfaceVariant.withValues(
+                              alpha: 0.7,
+                            ),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  
+
                   // KPI compatti dello scenario
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      _buildMiniBadge("Tecnici: ${scenario.settings['n_max'] ?? '—'}", Colors.blue[900]!, Colors.blue[50]!),
-                      const SizedBox(width: 6),
+                      _buildMiniBadge(
+                        "Tecnici: ${scenario.settings['n_max'] ?? '—'}",
+                        Colors.blue[900]!,
+                        Colors.blue[50]!,
+                      ),
                       if (hasSchedule) ...[
-                        _buildMiniBadge("Saturazione: ${(scenario.saturationIndex * 100).toStringAsFixed(0)}%", satColor, satColor.withValues(alpha: 0.08)),
-                        const SizedBox(width: 6),
-                        _buildMiniBadge("Avanzamento: ${(scenario.completionRate * 100).toStringAsFixed(0)}%", compColor, compColor.withValues(alpha: 0.08)),
+                        _buildMiniBadge(
+                          "Saturazione: ${(scenario.saturationIndex * 100).toStringAsFixed(0)}%",
+                          satColor,
+                          satColor.withValues(alpha: 0.08),
+                        ),
+                        _buildMiniBadge(
+                          "Avanzamento: ${(scenario.completionRate * 100).toStringAsFixed(0)}%",
+                          compColor,
+                          compColor.withValues(alpha: 0.08),
+                        ),
                       ] else ...[
-                        _buildMiniBadge("Nessun piano calcolato", Colors.grey[700]!, Colors.grey[100]!),
+                        _buildMiniBadge(
+                          "Nessun piano calcolato",
+                          Colors.grey[700]!,
+                          Colors.grey[100]!,
+                        ),
                       ],
                     ],
                   ),
@@ -321,7 +435,7 @@ class ScenarioManagementDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-            
+
             // Azioni
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -333,23 +447,49 @@ class ScenarioManagementDialog extends StatelessWidget {
                   hoverColor: colorScheme.primary.withValues(alpha: 0.08),
                   onPressed: state.isLoading
                       ? null
-                      : () => _showDuplicateScenarioDialog(context, scenario, state, data, solver, config),
+                      : () => _showDuplicateScenarioDialog(
+                          context,
+                          scenario,
+                          state,
+                          data,
+                          solver,
+                          config,
+                        ),
                   tooltip: "Duplica scenario per tuning",
                 ),
                 const SizedBox(width: 6),
-                
+
                 // Carica
                 OutlinedButton(
                   onPressed: state.isLoading
                       ? null
                       : () async {
-                          final success = await state.loadScenario(scenarioId: scenario.id, data: data, solver: solver, config: config);
+                          final success = await state.loadScenario(
+                            scenarioId: scenario.id,
+                            data: data,
+                            solver: solver,
+                            config: config,
+                          );
                           if (!context.mounted) return;
+
+                          debugPrint(
+                            '[SCENARIO_UI_LOAD] opened=$success refresh=${state.lastRefreshStatus.name}',
+                          );
+
                           if (success) {
-                            AppNotification.showSuccess(
-                              context,
-                              "Scenario '${scenario.name}' caricato con successo!",
-                            );
+                            if (state.lastRefreshStatus ==
+                                ScenarioRefreshStatus.failed) {
+                              AppNotification.showWarning(
+                                context,
+                                "Scenario caricato dai dati salvati. Impossibile aggiornare i risultati dal backend; i dati mostrati sono quelli dell'ultimo salvataggio.",
+                                duration: const Duration(seconds: 8),
+                              );
+                            } else {
+                              AppNotification.showSuccess(
+                                context,
+                                "Scenario '${scenario.name}' caricato con successo!",
+                              );
+                            }
                             Navigator.pop(context);
                           } else if (state.lastScenarioError != null) {
                             AppNotification.showError(
@@ -359,14 +499,24 @@ class ScenarioManagementDialog extends StatelessWidget {
                           }
                         },
                   style: OutlinedButton.styleFrom(
-                    side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.4)),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    side: BorderSide(
+                      color: colorScheme.primary.withValues(alpha: 0.4),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
-                  child: const Text("CARICA", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                  child: const Text(
+                    "CARICA",
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
                 ),
                 const SizedBox(width: 6),
-                
+
                 // Cestino elimina
                 IconButton(
                   icon: const Icon(Icons.delete_outline_rounded, size: 20),
@@ -374,7 +524,8 @@ class ScenarioManagementDialog extends StatelessWidget {
                   hoverColor: Colors.red[50],
                   onPressed: state.isLoading
                       ? null
-                      : () => _showConfirmDeleteDialog(context, scenario, state),
+                      : () =>
+                            _showConfirmDeleteDialog(context, scenario, state),
                   tooltip: "Elimina scenario",
                 ),
               ],
@@ -395,7 +546,11 @@ class ScenarioManagementDialog extends StatelessWidget {
       ),
       child: Text(
         text,
-        style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: color),
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.bold,
+          color: color,
+        ),
       ),
     );
   }
@@ -407,7 +562,9 @@ class ScenarioManagementDialog extends StatelessWidget {
     AppConfigState config,
     ScenarioState state,
   ) {
-    final textController = TextEditingController(text: "Scenario ${state.scenarios.length + 1}");
+    final textController = TextEditingController(
+      text: "Scenario ${state.scenarios.length + 1}",
+    );
     final colorScheme = Theme.of(context).colorScheme;
 
     AppDialog.show(
@@ -419,15 +576,23 @@ class ScenarioManagementDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text("Salva Scenario Corrente", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const Text(
+              "Salva Scenario Corrente",
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
             const SizedBox(height: 16),
-            const Text("Inserisci un nome descrittivo per identificare questo scenario:", style: TextStyle(fontSize: 13)),
+            const Text(
+              "Inserisci un nome descrittivo per identificare questo scenario:",
+              style: TextStyle(fontSize: 13),
+            ),
             const SizedBox(height: 16),
             TextField(
               controller: textController,
               decoration: InputDecoration(
                 labelText: "Nome Scenario",
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide(color: colorScheme.primary, width: 2),
@@ -473,7 +638,11 @@ class ScenarioManagementDialog extends StatelessWidget {
     );
   }
 
-  void _showConfirmDeleteDialog(BuildContext context, ScenarioModel scenario, ScenarioState state) {
+  void _showConfirmDeleteDialog(
+    BuildContext context,
+    ScenarioModel scenario,
+    ScenarioState state,
+  ) {
     AppDialog.show(
       context: context,
       child: BaseDialogFrame(
@@ -489,7 +658,10 @@ class ScenarioManagementDialog extends StatelessWidget {
               headerColor: Theme.of(context).colorScheme.error,
             ),
             const SizedBox(height: 16),
-            Text("Sei sicuro di voler eliminare definitivamente lo scenario '${scenario.name}'?\nQuesta operazione non può essere annullata.", style: const TextStyle(height: 1.4)),
+            Text(
+              "Sei sicuro di voler eliminare definitivamente lo scenario '${scenario.name}'?\nQuesta operazione non può essere annullata.",
+              style: const TextStyle(height: 1.4),
+            ),
             const SizedBox(height: 24),
             DialogConfirmFooter(
               confirmLabel: "Elimina Scenario",
@@ -530,7 +702,9 @@ class ScenarioManagementDialog extends StatelessWidget {
   ) {
     if (scenario.id.isEmpty) return;
 
-    final textController = TextEditingController(text: "${scenario.name} - tuning A");
+    final textController = TextEditingController(
+      text: "${scenario.name} - tuning A",
+    );
     final colorScheme = Theme.of(context).colorScheme;
 
     AppLogger.info('SCENARIO_STATE', 'SCENARIO_DUPLICATE_UI_OK');
@@ -544,7 +718,10 @@ class ScenarioManagementDialog extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text("Duplica per Tuning", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const Text(
+              "Duplica per Tuning",
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            ),
             const SizedBox(height: 12),
             const Text(
               "Crea una copia per prove di tuning senza toccare l’originale",
@@ -555,7 +732,9 @@ class ScenarioManagementDialog extends StatelessWidget {
               controller: textController,
               decoration: InputDecoration(
                 labelText: "Nome Copia Scenario",
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide(color: colorScheme.primary, width: 2),
@@ -587,7 +766,7 @@ class ScenarioManagementDialog extends StatelessWidget {
                           }
 
                           Navigator.pop(context);
-                          
+
                           final oldSourceId = scenario.id;
 
                           final success = await state.duplicateScenario(
@@ -596,7 +775,7 @@ class ScenarioManagementDialog extends StatelessWidget {
                           );
 
                           if (!context.mounted) return;
-                          
+
                           if (success) {
                             if (state.scenarios.isNotEmpty) {
                               final newScenario = state.scenarios.first;
@@ -624,7 +803,9 @@ class ScenarioManagementDialog extends StatelessWidget {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: colorScheme.primary,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                   child: const Text("Duplica"),
                 ),

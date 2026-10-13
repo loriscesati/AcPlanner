@@ -144,9 +144,12 @@ class TaskValidationService {
   }
 
   static int getDailyNMax(DateTime date, AppConfigState config, Map<DateTime, DayCapacityModifiers> modifiers) {
+    return getDailyCapacity(date, config.nMax, modifiers);
+  }
+
+  static int getDailyCapacity(DateTime date, int nMax, Map<DateTime, DayCapacityModifiers> modifiers) {
     final normalizedDate = DateTime(date.year, date.month, date.day);
     final modifier = modifiers[normalizedDate];
-    final int nMax = config.nMax;
 
     if (modifier != null && modifier.straordinario != null) {
       return modifier.straordinario!.numTecnici;

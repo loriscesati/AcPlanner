@@ -81,8 +81,9 @@ class SolverState extends ChangeNotifier {
   String? get jobId => _currentJobId;
 
   // New Reactive KPI Getters
+  List<ProjectDetail> get projects => _kpiResult.projects;
   double get currentSaturation => _kpiResult.saturationIndex;
-  double get currentCompletionRate => _kpiResult.completionRate;
+  double get currentCompletionRate => completionPercentage;
   int get completedTasksCount => _kpiResult.completedTasks;
   int get totalProjectsCount => _kpiResult.totalProjects;
 

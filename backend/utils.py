@@ -8,7 +8,7 @@ from core.logger import get_logger
 
 logger = get_logger('UTILS')
 
-# Costanti di allineamento e tolleranza (layout_solver.py deprecato e disattivato)
+# Costanti di allineamento e tolleranza
 COMPLETION_THRESHOLD = 0.99
 HOURS_COMPLETION_TOLERANCE = 0.99
 HOURS_ROUND_PRECISION = 2
@@ -369,15 +369,13 @@ def calculate_kpis_python(
         f"elapsed={elapsed_date_parse:.6f}s"
     )
 
-    # Conteggio workedDays, planned slots e planned hours per task
-    worked_days = 0
+    # Conteggio planned slots e planned hours per task
     special_states = {'assente', 'ferie', 'meccanico', 'demo', '__idle__', ''}
     primary_task_planned_slots = {}
     primary_task_planned_hours = {}
     for e in primary_schedule:
         tid = e['task_id']
         if tid.lower() not in special_states:
-            worked_days += 1
             primary_task_planned_slots[tid] = primary_task_planned_slots.get(tid, 0) + 1
             primary_task_planned_hours[tid] = primary_task_planned_hours.get(tid, 0.0) + float(e.get('hours', 0.0))
 

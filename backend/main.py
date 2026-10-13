@@ -1,5 +1,4 @@
 import sys
-import io
 
 # Forziamo stdout e stderr a usare la codifica UTF-8 per prevenire crash di codifica 'charmap' su Windows
 if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
@@ -13,10 +12,12 @@ if sys.stderr is not None and hasattr(sys.stderr, 'reconfigure'):
     except Exception:
         pass
 
+# pyrefly: ignore [missing-import]
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 import hashlib
 import math
 import datetime
+import time
 
 last_payload_md5 = None
 
@@ -24,7 +25,14 @@ from core.config import settings
 from core.logger import configure_root_logger, get_logger
 from services.job_manager import job_manager, JobStatus
 from solver import solve_planning
-from models import OptimizationRequest, JobStatusResponse, GlobalSettings, RecomputeRequest
+from models import OptimizationRequest, JobStatusResponse, GlobalSettings, SOLVER_SETTINGS_REGISTRY
+from core.solver.time_utils import (
+    parse_yymm_start_date,
+    calculate_date_offset,
+    group_workable_days_by_iso_week,
+    compute_daily_technician_capacity,
+    is_date_workable_pure,
+)
 from utils import align_schedule_to_matrix, calculate_kpis_python, calculate_gantt_grid_python, perform_sanity_check, BackendConsistencyError
 
 # Configurazione logging centralizzata
@@ -36,6 +44,7 @@ logger = get_logger('MAIN')
 ENABLE_TELEMETRY = True
 
 import traceback
+# pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
 
 app = FastAPI(
@@ -50,10 +59,6 @@ def health_check():
         "project": settings.PROJECT_NAME,
         "timestamp": datetime.datetime.now().isoformat()
     }
-
-@app.get("/readiness")
-def readiness_check():
-    return {"status": "ready", "version": settings.VERSION}
 
 @app.on_event("startup")
 def startup_event():
@@ -85,9 +90,9 @@ async def global_exception_handler(request, exc):
 logger.info("[OK] Exception Handler Globale configurato e attivo.")
 
 
-@app.get("/settings/schema")
+@app.get("/metadata/schema")
 def get_settings_schema():
-    """Ritorna lo schema JSON di GlobalSettings contenente i limiti e i valori di default dei parametri."""
+    """Espone OpenAPI JSON Schema di GlobalSettings per frontend."""
     try:
         schema = GlobalSettings.model_json_schema()
     except AttributeError:
@@ -99,99 +104,6 @@ def get_settings_schema():
         if key in properties and "step" in info:
             properties[key]["step"] = info["step"]
     return schema
-
-# In-memory Audit Table per tracciare le modifiche di configurazione per compliance
-AUDIT_LOG_TABLE = []
-
-@app.middleware("http")
-async def audit_settings_middleware(request, call_next):
-    """
-    Middleware di logging che registra ogni chiamata API verso /settings/update con il payload completo.
-    Se Time_Fence varia da NULL/None a una data specifica, crea una entry nella tabella audit:
-    'SettingChange' { key='Time_Fence', value=new_val, user_id=..., source_api_version='v1' }
-    """
-    if request.url.path == "/settings/update" and request.method == "POST":
-        try:
-            body_bytes = await request.body()
-            body_str = body_bytes.decode('utf-8')
-            import json
-            payload = json.loads(body_str) if body_str else {}
-            
-            logger.info(f"[AUDIT_HTTP_MIDDLEWARE] Chiamata a /settings/update ricevuta | Payload: {payload}")
-            
-            # Verifica transizione di Time_Fence da NULL a data specifica
-            if "Time_Fence" in payload:
-                new_time_fence = payload.get("Time_Fence")
-                # Recupero l'ultimo stato di Time_Fence dall'audit log
-                last_time_fence = None
-                for entry in reversed(AUDIT_LOG_TABLE):
-                    if entry.get("type") == "SettingChange" and entry.get("key") == "Time_Fence":
-                        last_time_fence = entry.get("value")
-                        break
-                        
-                if last_time_fence is None and new_time_fence is not None:
-                    audit_entry = {
-                        "type": "SettingChange",
-                        "key": "Time_Fence",
-                        "value": new_time_fence,
-                        "old_value": None,
-                        "user_id": request.headers.get("x-user-id", "system_user"),
-                        "source_api_version": "v1",
-                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
-                    }
-                    AUDIT_LOG_TABLE.append(audit_entry)
-                    logger.info(f"[AUDIT_ENTRY_CREATED] SettingChange Time_Fence: NULL -> {new_time_fence} | Entry: {audit_entry}")
-            
-            # Per consentire ai handler dell'endpoint di ri-leggere il body dopo il middleware
-            async def receive():
-                return {"type": "http.request", "body": body_bytes}
-            request._receive = receive
-        except Exception as e:
-            logger.error(f"[AUDIT_HTTP_MIDDLEWARE_ERROR] Errore durante l'intercettazione del payload settings: {e}")
-            
-    response = await call_next(request)
-    return response
-
-
-@app.post("/settings/update")
-async def update_settings(settings_payload: GlobalSettings):
-    """Endpoint per l'aggiornamento dinamico dei settings generali del solver."""
-    logger.info(f"[SETTINGS_UPDATE] Ricevuto aggiornamento settings: {settings_payload.model_dump()}")
-    return {
-        "status": "success",
-        "updated_settings": settings_payload.model_dump(),
-        "audit_entries_count": len(AUDIT_LOG_TABLE)
-    }
-
-
-@app.get("/solver-settings-schema")
-def get_solver_settings_schema():
-    """Ritorna il registry canonico dei settings del solver."""
-    from models import SOLVER_SETTINGS_REGISTRY
-    return SOLVER_SETTINGS_REGISTRY
-
-@app.get("/api/solver-settings-metadata")
-def get_solver_settings_metadata():
-    """Ritorna la lista dei metadati per tutti i parametri del solver."""
-    from models import SOLVER_SETTINGS_REGISTRY, SolverSettingsMetadata
-    metadata_list = []
-    for key, item in SOLVER_SETTINGS_REGISTRY.items():
-        metadata_list.append(
-            SolverSettingsMetadata(
-                key=key,
-                default_value=item.get("default"),
-                min=item.get("min"),
-                max=item.get("max"),
-                step=item.get("step"),
-                label=item.get("label", key),
-                description=item.get("description", ""),
-                group=item.get("group", "General"),
-                editable=item.get("editable", True),
-                deprecated=item.get("deprecated", False),
-                visible_in_ui=item.get("visible_in_ui", True)
-            )
-        )
-    return metadata_list
 
 @app.post("/optimize")
 async def optimize_planning(request: OptimizationRequest, background_tasks: BackgroundTasks):
@@ -219,6 +131,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
     job_id = job_manager.create_job()
     
     def run_optimization(jid: str, req: OptimizationRequest):
+        t_start = time.perf_counter()
         try:
             logger.info(f"Avvio background job {jid} per {len(req.tasks)} task")
             
@@ -231,17 +144,9 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 workable_eval_count += 1
                 date_str = date_obj.strftime("%Y-%m-%d")
                 mod = modifiers_dict.get(date_str)
-                if mod and mod.chiusura_aziendale:
-                    if mod.straordinario and mod.straordinario.num_tecnici > 0:
-                        logger.debug("[TRASFERTA_WORKABLE] mode=closed_overtime workable=true")
-                        return True
-                    return False
-                if mod and mod.straordinario:
-                    return mod.straordinario.num_tecnici > 0
-                if date_obj.weekday() >= 5:
-                    return False
-                techs_unavailable = (mod.tecnico_indisponibile if mod else 0) + (mod.demo if mod else 0)
-                return max(0, n_max_req - techs_unavailable) > 0
+                if mod and mod.chiusura_aziendale and mod.straordinario and mod.straordinario.num_tecnici > 0:
+                    logger.debug("[TRASFERTA_WORKABLE] mode=closed_overtime workable=true")
+                return is_date_workable_pure(date_obj, mod, n_max_req)
             
             def report_progress(p):
                 job_manager.update_job(jid, progress=p, status=JobStatus.PROCESSING)
@@ -275,7 +180,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                         result["start_date"], 
                         result["horizon_days"],
                         tasks=result.get("tasks"),
-                        n_max=result.get("n_max", 10),
+                        n_max=result.get("n_max", SOLVER_SETTINGS_REGISTRY["N_max"]["default"]),
                         techs_available=result.get("techs_available", []),
                         h_max=req.settings.H_max
                     )
@@ -382,40 +287,27 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 # Calcolo diagnostiche solver per debug e test manuali (RESULT_DIAGNOSTICS_V2)
                 from collections import defaultdict
                 
-                yy = int(result["start_date"][:2])
-                mm = int(result["start_date"][2:])
-                start_dt = datetime.datetime(2000 + yy, mm, 1)
+                start_dt = parse_yymm_start_date(result["start_date"])
                 h_max = req.settings.H_max
                 n_max = req.settings.N_max
                 
                 capacity_modifiers = {m.date: m for m in req.capacity_modifiers}
                 
-                workable_days_list = []
-                for d in range(result["horizon_days"]):
-                    curr_date = start_dt + datetime.timedelta(days=d)
-                    date_str = curr_date.strftime("%Y-%m-%d")
-                    mod = capacity_modifiers.get(date_str)
-                    
-                    n_lim = n_max
-                    if mod and mod.straordinario:
-                        n_lim = mod.straordinario.num_tecnici
-                    elif curr_date.weekday() >= 5:
-                        n_lim = 0
-                    elif mod and mod.chiusura_aziendale:
-                        n_lim = 0
-                    else:
-                        techs_unavailable = (mod.tecnico_indisponibile if mod else 0) + (mod.demo if mod else 0)
-                        n_lim = max(0, n_max - techs_unavailable)
-                    if n_lim > 0:
-                        workable_days_list.append(d)
+                workable_days_list = [
+                    d for d in range(result["horizon_days"])
+                    if is_date_workable_pure(
+                        start_dt + datetime.timedelta(days=d),
+                        capacity_modifiers.get((start_dt + datetime.timedelta(days=d)).strftime("%Y-%m-%d")),
+                        n_max
+                    )
+                ]
                 
                 workable_index_map = {d: idx for idx, d in enumerate(workable_days_list)}
                 
                 task_day_techs = defaultdict(lambda: defaultdict(set))
                 for entry in raw_schedule:
                     tid = entry["task_id"]
-                    curr_entry_date = datetime.datetime.strptime(entry["date"], "%Y-%m-%d")
-                    d_offset = (curr_entry_date - start_dt).days
+                    d_offset = calculate_date_offset(start_dt, entry["date"])
                     tech_id = entry["technician_id"]
                     task_day_techs[tid][d_offset].add(tech_id)
                 
@@ -486,21 +378,14 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                 }
 
                 # 1. Saturation and Shortfall
-                giornate_tecnici_totali = 0
-                for d in range(result["horizon_days"]):
-                    curr_date = start_dt + datetime.timedelta(days=d)
-                    date_str = curr_date.strftime("%Y-%m-%d")
-                    mod = capacity_modifiers.get(date_str)
-                    if mod and mod.chiusura_aziendale:
-                        n_lim = 0
-                    elif mod and mod.straordinario:
-                        n_lim = mod.straordinario.num_tecnici
-                    elif curr_date.weekday() >= 5:
-                        n_lim = 0
-                    else:
-                        techs_unavailable = (mod.tecnico_indisponibile if mod else 0) + (mod.demo if mod else 0)
-                        n_lim = max(0, n_max - techs_unavailable)
-                    giornate_tecnici_totali += n_lim
+                giornate_tecnici_totali = sum(
+                    compute_daily_technician_capacity(
+                        start_dt + datetime.timedelta(days=d),
+                        capacity_modifiers.get((start_dt + datetime.timedelta(days=d)).strftime("%Y-%m-%d")),
+                        n_max
+                    )
+                    for d in range(result["horizon_days"])
+                )
                 giornate_lavorate_effettive = sum(len(techs) for tid in task_day_techs for d, techs in task_day_techs[tid].items())
                 
                 saturation_ratio = round(giornate_lavorate_effettive / giornate_tecnici_totali, 4) if giornate_tecnici_totali > 0 else 0.0
@@ -525,13 +410,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                             count_weekend_bridge_tasks += 1
 
                 # 4. WEEKS Homogeneity Media Sizes
-                weeks_homogeneity = {}
-                for d in workable_days_list:
-                    curr_date = start_dt + datetime.timedelta(days=d)
-                    if curr_date.month != mm or curr_date.year != (2000 + yy):
-                        continue
-                    iso_year, iso_week, _ = curr_date.isocalendar()
-                    weeks_homogeneity.setdefault((iso_year, iso_week), []).append(d)
+                weeks_homogeneity = group_workable_days_by_iso_week(start_dt, workable_days_list)
 
                 task_sizes = {}
                 for t in req.tasks:
@@ -551,7 +430,7 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
                     offsets = []
                     for date_str in t_days:
                         if date_str not in date_to_offset:
-                            date_to_offset[date_str] = (datetime.datetime.strptime(date_str, "%Y-%m-%d") - start_dt).days
+                            date_to_offset[date_str] = calculate_date_offset(start_dt, date_str)
                         offsets.append(date_to_offset[date_str])
                     task_offsets_map[tid] = offsets
 
@@ -641,153 +520,19 @@ async def optimize_planning(request: OptimizationRequest, background_tasks: Back
         except Exception as e:
             logger.exception(f"CRITICAL: Fallimento totale del job {jid}")
             job_manager.update_job(jid, status=JobStatus.FAILED, error=f"Errore interno backend: {str(e)}")
+        finally:
+            worker_elapsed_s = round(time.perf_counter() - t_start, 4)
+            job = job_manager.get_job(jid)
+            if job and job.get("error") == "Sostituito da un nuovo calcolo.":
+                outcome = "superseded"
+            elif job and job.get("status"):
+                outcome = str(job["status"])
+            else:
+                outcome = "unknown"
+            logger.info(f"[JOB_WORKER_TIMING] outcome={outcome} worker_elapsed_s={worker_elapsed_s:.4f}")
 
     background_tasks.add_task(run_optimization, job_id, request)
     return {"job_id": job_id, "status": "queued"}
-
-def sanitize_response_payload(task_list: list, max_limit: int = 5000) -> tuple[list, bool, dict | None]:
-    """
-    Analizza la lunghezza della lista dei task prima dell'invio JSON.
-    Se len(task_list) supera max_limit (5000):
-    - Attiva il flag include_summary_only = True.
-    - Tronca la lista restitutendo solo i primi max_limit elementi.
-    - Restituisce una mappa pagination_summary: {'has_more': True, 'count': max_limit, 'total': len(task_list)}.
-    """
-    if task_list and len(task_list) > max_limit:
-        total_count = len(task_list)
-        truncated_list = task_list[:max_limit]
-        pagination_summary = {
-            "has_more": True,
-            "count": max_limit,
-            "total": total_count
-        }
-        return truncated_list, True, pagination_summary
-    return task_list, False, None
-
-
-@app.post("/recompute", response_model=JobStatusResponse, response_model_exclude_none=True)
-async def recompute_planning(request: RecomputeRequest):
-    """Ricalcola sincronicamente i KPI e la griglia Gantt per uno schedule dato."""
-    try:
-        raw_schedule = request.schedule
-        
-        # Determina horizon_days e completed_task_ids
-        dates = []
-        for e in raw_schedule:
-            dates.append(datetime.datetime.strptime(e['date'], "%Y-%m-%d"))
-        
-        if not dates:
-            horizon_days = 30
-        else:
-            oldest = min(dates)
-            newest = max(dates)
-            horizon_days = (newest - oldest).days + 1
-            horizon_days = max(30, horizon_days)
-            
-        completed_ids = []
-        ore_fatte = {}
-        for entry in raw_schedule:
-            tid = entry['task_id']
-            ore_fatte[tid] = ore_fatte.get(tid, 0.0) + entry['hours']
-            
-        for t in request.tasks:
-            target = t.W_j
-            if target > 0 and (ore_fatte.get(t.ID_Task, 0.0) / target) >= 0.99:
-                completed_ids.append(t.ID_Task)
-
-        completed_ids = list(set(completed_ids))
-        
-        # Allineamento schedule
-        logger.debug(f"[HMAX_PROGRESS] path=recompute h_max={request.settings.H_max}")
-        formatted = align_schedule_to_matrix(
-            raw_schedule,
-            completed_ids,
-            request.start_date,
-            horizon_days,
-            tasks=request.tasks,
-            n_max=request.settings.N_max,
-            h_max=request.settings.H_max
-        )
-        
-        # Calcolo progress
-        days_per_task = {}
-        for entry in raw_schedule:
-            tid = entry['task_id']
-            d_str = entry['date']
-            if tid not in days_per_task:
-                days_per_task[tid] = set()
-            days_per_task[tid].add(d_str)
-            
-        task_kpi_map = {}
-        tasks_info = []
-        for t in request.tasks:
-            tid = t.ID_Task
-            wj = t.W_j
-            wd_needed = int(math.ceil(wj / request.settings.H_max))
-            wd_planned = len(days_per_task.get(tid, set()))
-            prog = ore_fatte.get(tid, 0.0) / wj if wj > 0 else 0.0
-            is_comp_solver = tid in completed_ids
-            is_comp_real = prog >= 0.99
-            
-            task_kpi_map[tid] = {
-                "working_days_needed": wd_needed,
-                "working_days_planned": wd_planned,
-                "is_completed_solver": is_comp_solver,
-                "is_completed_real": is_comp_real,
-                "progress_real": round(prog, 4)
-            }
-            t_dict = t.model_dump()
-            t_dict.update(task_kpi_map[tid])
-            tasks_info.append(t_dict)
-            
-        for entry in raw_schedule:
-            tid = entry['task_id']
-            if tid in task_kpi_map:
-                entry.update(task_kpi_map[tid])
-                
-        # Calcola KPI
-        kpis = calculate_kpis_python(
-            request.tasks,
-            raw_schedule,
-            request.settings.N_max,
-            request.settings.N_vans,
-            request.settings.H_max,
-            request.capacity_modifiers,
-            request.start_date,
-            horizon_days
-        )
-        
-        # Calcola Griglia Gantt
-        gantt_grid = calculate_gantt_grid_python(
-            formatted,
-            request.settings.N_max,
-            request.capacity_modifiers,
-            request.start_date,
-            horizon_days
-        )
-        
-        # Sanity Check
-        perform_sanity_check(gantt_grid, kpis)
-        
-        sanitized_tasks, summary_only, pag_summary = sanitize_response_payload(tasks_info)
-        
-        response_obj = JobStatusResponse(
-            job_id="recompute-sync",
-            status="done",
-            progress=100,
-            result=raw_schedule,
-            schedule=raw_schedule,
-            formatted_results=formatted,
-            tasks=sanitized_tasks,
-            kpis=kpis,
-            gantt_grid=gantt_grid,
-            include_summary_only=summary_only,
-            pagination_summary=pag_summary
-        )
-        return response_obj.model_dump(exclude_none=True)
-    except Exception as e:
-        logger.exception("Fallimento durante il ricalcolo sincrono")
-        raise HTTPException(status_code=400, detail=f"Errore durante il ricalcolo: {str(e)}")
 
 TERMINAL_JOB_STATUSES = {
     JobStatus.DONE,
@@ -814,14 +559,6 @@ def get_job_status(job_id: str):
     if isinstance(job, dict):
         status = job.get("status")
         if status in TERMINAL_JOB_STATUSES:
-            tasks = job.get("tasks")
-            if tasks:
-                sanitized_tasks, summary_only, pag_summary = sanitize_response_payload(tasks)
-                job = dict(job)
-                job["tasks"] = sanitized_tasks
-                job["include_summary_only"] = summary_only
-                job["pagination_summary"] = pag_summary
-                
             response_obj = JobStatusResponse(**job)
         else:
             light_payload = {
@@ -882,6 +619,7 @@ def watch_stdin():
     t.start()
 
 if __name__ == "__main__":
+    # pyrefly: ignore [missing-import]
     import uvicorn
     import logging
     class HealthFilter(logging.Filter):

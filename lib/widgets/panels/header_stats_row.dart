@@ -29,12 +29,10 @@ class DashboardStrip extends StatelessWidget {
               children: [
                 StatCard(
                   title: "SATURAZIONE",
-                  value: solver.isCapacityZero
-                      ? "—"
-                      : "${solver.currentSaturation.toStringAsFixed(1)}%",
+                  value: solver.saturationText,
                   icon: Icons.speed_rounded,
                   color: colorScheme.secondary,
-                  progress: solver.currentSaturation / 100.0,
+                  progress: solver.saturationPercentage,
                   subtitle: "Carico lavoro tecnici",
                   tooltip:
                       "Indica quanto tempo lavorativo dei tecnici è occupato rispetto alla capacità totale.",
@@ -66,9 +64,7 @@ class DashboardStrip extends StatelessWidget {
                   value: "${solver.completedTasksCount}",
                   icon: Icons.task_alt_rounded,
                   color: PlanningColors.highContrastPalette[40],
-                  progress: solver.totalProjectsCount > 0
-                      ? solver.completedTasksCount / solver.totalProjectsCount
-                      : 0.0,
+                  progress: solver.completionPercentage,
                   subtitle: "Su ${solver.totalProjectsCount} totali",
                   tooltip: layout.ganttLayout == null
                       ? "Esegui prima un'ottimizzazione."

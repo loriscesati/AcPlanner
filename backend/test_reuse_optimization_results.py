@@ -71,6 +71,101 @@ def test_reuse_flow():
     print(f"Job completed successfully: {jid}")
 
 
+def test_standby_status_contract():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    task_active = TaskInput(
+        ID_Task="Cantiere_Attivo_1",
+        W_j=8.0,
+        Due_Date="2026-05-30",
+        IsStandby=False,
+    )
+    task_standby = TaskInput(
+        ID_Task="Cantiere_In_Standby_2",
+        W_j=8.0,
+        Due_Date="2026-05-30",
+        IsStandby=True,
+    )
+
+    input_tasks = [task_active, task_standby]
+    input_ids = [t.ID_Task for t in input_tasks]
+    candidate_ids = [
+        t.ID_Task for t in input_tasks if not getattr(t, "Is_Standby", False)
+    ]
+    excluded_task_ids = [
+        t.ID_Task for t in input_tasks if getattr(t, "Is_Standby", False)
+    ]
+
+    payload = {
+        "start_date": "2605",
+        "settings": {
+            "N_max": 4,
+            "N_vans": 2,
+            "H_max": 8.0,
+            "max_time_in_seconds": 60,
+        },
+        "tasks": [t.model_dump(by_alias=True) for t in input_tasks],
+        "capacity_modifiers": [],
+    }
+
+    # 1. Chiamata reale POST /optimize
+    post_resp = client.post("/optimize", json=payload)
+    assert (
+        post_resp.status_code == 200
+    ), f"POST /optimize fallita: {post_resp.text}"
+    job_id = post_resp.json()["job_id"]
+    assert job_id, "Job ID mancante nella risposta di /optimize"
+
+    # 2. Chiamata reale GET /status/{job_id}
+    status_resp = client.get(f"/status/{job_id}")
+    assert status_resp.status_code == 200, f"GET /status fallita: {status_resp.text}"
+    job_data = status_resp.json()
+    assert job_data.get("status") in [
+        JobStatus.DONE,
+        JobStatus.OPTIMAL,
+        JobStatus.FEASIBLE,
+    ], f"Stato job non terminale: {job_data.get('status')}"
+
+    # 3. Analisi dei campi restituiti
+    returned_tasks = job_data.get("tasks") or []
+    returned_task_ids = [t["ID_Task"] for t in returned_tasks]
+
+    schedule = job_data.get("schedule") or []
+    scheduled_task_ids = set(e["task_id"] for e in schedule)
+    standby_scheduled = any(tid in scheduled_task_ids for tid in excluded_task_ids)
+
+    # 4. LOG RICHIESTO DAL CONTRATTO
+    print(
+        f"[STANDBY_STATUS_CONTRACT] input={len(input_ids)} "
+        f"candidates={len(candidate_ids)} returned={len(returned_task_ids)} "
+        f"standby_scheduled={'true' if standby_scheduled else 'false'}"
+    )
+
+    # 5. Asserzioni sul contratto effettivo
+    # Il task in stand-by non deve entrare nello schedule del solver
+    assert not standby_scheduled, (
+        f"Il task in stand-by {excluded_task_ids} non deve essere pianificato nello schedule!"
+    )
+
+    # Il task attivo deve essere presente nei candidati e nei task restituiti
+    assert "Cantiere_Attivo_1" in candidate_ids
+    assert "Cantiere_Attivo_1" in returned_task_ids
+
+    # Il task in stand-by è stato escluso dai candidati prima del solver
+    assert "Cantiere_In_Standby_2" in excluded_task_ids
+    assert "Cantiere_In_Standby_2" not in candidate_ids
+
+    # Nel contratto attuale, JobStatusResponse.tasks restituisce i task candidati arricchiti con metriche solver
+    assert returned_task_ids == candidate_ids, (
+        f"Contratto task restituiti: attesi solo candidati {candidate_ids}, trovati {returned_task_ids}"
+    )
+
+    print("PASS: Verified standby status contract!")
+
+
 def test_hmax_progress_contract():
     from fastapi.testclient import TestClient
     from main import app
@@ -677,8 +772,7 @@ def test_recompute_weekday_overtime_http_422():
 
 if __name__ == "__main__":
     test_reuse_flow()
+    test_standby_status_contract()
     test_hmax_progress_contract()
-    test_recompute_hmax_contract()
     test_trasferta_closure_overtime_contract()
     test_optimize_weekday_overtime_http_422()
-    test_recompute_weekday_overtime_http_422()

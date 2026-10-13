@@ -30,10 +30,32 @@ class AppEventManager {
     required this.scenario,
   });
 
+  /// Centralized state synchronization handler.
+  /// Eliminates duplicate mutation sequences across event listeners.
+  void _syncState({
+    AppConfigState? updatedConfig,
+    DataState? updatedData,
+    SolverState? updatedSolver,
+  }) {
+    final effectiveConfig = updatedConfig ?? config;
+    final effectiveData = updatedData ?? data;
+    final effectiveSolver = updatedSolver ?? solver;
+
+    if (updatedConfig != null || updatedData != null) {
+      effectiveSolver.recalculateKpis(effectiveConfig, effectiveData);
+    }
+
+    layout.refreshLayout(
+      solver: effectiveSolver,
+      data: effectiveData,
+      config: effectiveConfig,
+    );
+  }
+
   void initialize() {
     // Esegui il ricalcolo e l'allineamento iniziale all'avvio
     solver.forceRecalculate(config, data);
-    layout.handleSolverUpdated(solver, data, config);
+    layout.refreshLayout(solver: solver, data: data, config: config);
 
     // Ascolta gli eventi di sistema per gestire le reazioni esplicite con tracciamento completo
     _configSub = AppEventBus().on<AppConfigUpdatedEvent>().listen((event) {
@@ -41,8 +63,7 @@ class AppEventManager {
         'EVENT',
         'AppConfigUpdatedEvent ricevuto. Propago a SolverState (ricalcolo KPI) e LayoutState (ricalcolo layout)...',
       );
-      solver.recalculateKpis(event.config, data);
-      layout.handleConfigUpdated(event.config, solver, data);
+      _syncState(updatedConfig: event.config);
     });
 
     _dataSub = AppEventBus().on<DataStateUpdatedEvent>().listen((event) {
@@ -50,8 +71,7 @@ class AppEventManager {
         'EVENT',
         'DataStateUpdatedEvent ricevuto. Propago a SolverState (ricalcolo KPI) e LayoutState (ricalcolo layout)...',
       );
-      solver.recalculateKpis(config, event.data);
-      layout.handleDataUpdated(event.data, solver, config);
+      _syncState(updatedData: event.data);
     });
 
     _solverSub = AppEventBus().on<SolverResultsUpdatedEvent>().listen((event) {
@@ -59,7 +79,7 @@ class AppEventManager {
         'EVENT',
         'SolverResultsUpdatedEvent ricevuto. Propago a LayoutState (aggiornamento grafico del Gantt)...',
       );
-      layout.handleSolverUpdated(event.solver, data, config);
+      _syncState(updatedSolver: event.solver);
     });
 
     _optStartSub = AppEventBus().on<OptimizationStartedEvent>().listen((event) {

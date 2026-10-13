@@ -7,6 +7,8 @@ from core.config import settings
 from core.solver.context import SolverContext
 from core.solver.debug_reporter import report_solver_summary, report_deep_solver_analysis
 from core.solver.validator import SolverValidator
+from core.solver.time_utils import get_first_month_days
+from models import SOLVER_SETTINGS_REGISTRY
 
 from core.logger import get_logger
 logger = get_logger('EXTRACTOR')
@@ -29,8 +31,7 @@ class ScheduleExtractor:
         actual_completed = {}
 
         if has_solution:
-            import calendar
-            first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
+            first_month_days = get_first_month_days(self.ctx.start_date)
 
             # Filtro dei cantieri che partono interamente nel secondo mese
             for t_idx, task in enumerate(self.ctx.request.tasks):
@@ -243,8 +244,7 @@ class ScheduleExtractor:
 
         if has_solution:
             try:
-                import calendar
-                first_month_days = calendar.monthrange(self.ctx.start_date.year, self.ctx.start_date.month)[1]
+                first_month_days = get_first_month_days(self.ctx.start_date)
                 for t_idx, task in enumerate(tasks):
                     if solver.Value(self.ctx.is_completed[t_idx]):
                         start_cal_val = int(solver.Value(self.ctx.start_cal_vars[t_idx]))
@@ -279,12 +279,14 @@ class ScheduleExtractor:
             "tasks_completed": tasks_completed,
             "tasks_total": len(tasks),
             "solutions_found": cb._solutions_found if cb else 0,
-            "gap_limit": float(self.ctx.request.settings.relative_gap_limit or 0.005),
+            "gap_limit": float(self.ctx.request.settings.relative_gap_limit or SOLVER_SETTINGS_REGISTRY["relative_gap_limit"]["default"]),
         }
 
     def _log_solver_summary(self, metrics: Dict[str, Any], solver) -> None:
-        gap_limit = float(self.ctx.request.settings.relative_gap_limit or 0.005)
-        timeout = float(self.ctx.request.settings.max_time_in_seconds or 60.0)
+        default_gap_limit = float(SOLVER_SETTINGS_REGISTRY["relative_gap_limit"]["default"])
+        default_timeout = float(SOLVER_SETTINGS_REGISTRY["max_time_in_seconds"]["default"])
+        gap_limit = float(self.ctx.request.settings.relative_gap_limit or default_gap_limit)
+        timeout = float(self.ctx.request.settings.max_time_in_seconds or default_timeout)
         gap_limit_pct = gap_limit * 100.0
 
         gap_str = (

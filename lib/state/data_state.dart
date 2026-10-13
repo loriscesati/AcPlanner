@@ -9,7 +9,6 @@ import '../services/task_validation_service.dart';
 import 'app_config_state.dart';
 import '../core/event_bus.dart';
 
-
 class DataState extends ChangeNotifier {
   List<String> _headers = [];
   List<TaskModel> _sourceTasks = [];
@@ -40,12 +39,23 @@ class DataState extends ChangeNotifier {
   bool get isSandboxActive => _isSandboxActive;
   bool get isDataLoaded => _isDataLoaded;
   bool get isParsing => _isParsing;
-  Map<DateTime, DayCapacityModifiers> get modifiers => _isDraftModeActive ? _draftModifiers : _modifiers;
+  Map<DateTime, DayCapacityModifiers> get modifiers =>
+      _isDraftModeActive ? _draftModifiers : _modifiers;
   bool get canUndoDraft => _isDraftModeActive && _draftHistory.isNotEmpty;
   bool get hasDraftChanges => _isDraftModeActive && _draftModifiers.isNotEmpty;
   Failure? get lastError => _lastError;
   bool get needsColumnMapping => _needsColumnMapping;
   List<String> get fileHeaders => _fileHeaders;
+
+  // Task aggregations and counts
+  int get totalTasksCount => tasks.length;
+  int get splitTasksCount => tasks.where((t) => t.isSplit).length ~/ 2;
+  int get manualModificationsCount => tasks.where((t) => t.isManualModification).length;
+  int get fixedTasksCount => tasks.where((t) => t.isFixed).length;
+  Set<String> get lockedTaskIds => tasks
+      .where((t) => t.isFixed || t.preemptionLock)
+      .map((t) => t.id)
+      .toSet();
 
   void loadTasks(List<String> headers, List<TaskModel> tasks) {
     _headers = headers;
@@ -142,7 +152,10 @@ class DataState extends ChangeNotifier {
 
     final targetModifiers = _isDraftModeActive ? _draftModifiers : _modifiers;
     final normalizedDate = DateTime(date.year, date.month, date.day);
-    final mod = targetModifiers.putIfAbsent(normalizedDate, () => DayCapacityModifiers());
+    final mod = targetModifiers.putIfAbsent(
+      normalizedDate,
+      () => DayCapacityModifiers(),
+    );
 
     if (tag == CalendarTag.chiusuraAziendale) {
       mod.chiusuraAziendale = isIncrement;
@@ -154,17 +167,31 @@ class DataState extends ChangeNotifier {
     } else {
       if (isIncrement) {
         switch (tag) {
-          case CalendarTag.tecnicoIndisponibile: mod.tecnicoIndisponibile++; break;
-          case CalendarTag.meccanico: mod.meccanico++; break;
-          case CalendarTag.demo: mod.demo++; break;
-          default: break;
+          case CalendarTag.tecnicoIndisponibile:
+            mod.tecnicoIndisponibile++;
+            break;
+          case CalendarTag.meccanico:
+            mod.meccanico++;
+            break;
+          case CalendarTag.demo:
+            mod.demo++;
+            break;
+          default:
+            break;
         }
       } else {
         switch (tag) {
-          case CalendarTag.tecnicoIndisponibile: if (mod.tecnicoIndisponibile > 0) mod.tecnicoIndisponibile--; break;
-          case CalendarTag.meccanico: if (mod.meccanico > 0) mod.meccanico--; break;
-          case CalendarTag.demo: if (mod.demo > 0) mod.demo--; break;
-          default: break;
+          case CalendarTag.tecnicoIndisponibile:
+            if (mod.tecnicoIndisponibile > 0) mod.tecnicoIndisponibile--;
+            break;
+          case CalendarTag.meccanico:
+            if (mod.meccanico > 0) mod.meccanico--;
+            break;
+          case CalendarTag.demo:
+            if (mod.demo > 0) mod.demo--;
+            break;
+          default:
+            break;
         }
       }
     }
@@ -188,7 +215,10 @@ class DataState extends ChangeNotifier {
         }
       }
     } else {
-      final mod = targetModifiers.putIfAbsent(normalizedDate, () => DayCapacityModifiers());
+      final mod = targetModifiers.putIfAbsent(
+        normalizedDate,
+        () => DayCapacityModifiers(),
+      );
       mod.straordinario = config;
     }
     notifyListeners();
@@ -198,8 +228,6 @@ class DataState extends ChangeNotifier {
     _modifiers.clear();
     notifyListeners();
   }
-
-
 
   double calculateTotalWorkloadDays(double hMax) {
     return tasks.fold(0.0, (sum, t) {
@@ -218,80 +246,13 @@ class DataState extends ChangeNotifier {
 
     for (int day = 1; day <= lastDay.day; day++) {
       final currDate = DateTime(referenceMonth.year, referenceMonth.month, day);
-      final normalizedDate = DateTime(currDate.year, currDate.month, currDate.day);
-      final modifier = _modifiers[normalizedDate];
-
-      int dailyNMax = nMax;
-
-      if (modifier != null && modifier.straordinario != null) {
-        final over = modifier.straordinario!;
-        dailyNMax = over.numTecnici;
-        totalCapacityDays += dailyNMax;
-        continue;
-      }
-
-      // Weekend
-      if (currDate.weekday >= 6) {
-        continue;
-      }
-
-      if (modifier != null && modifier.chiusuraAziendale) {
-        continue;
-      }
-
-      // Giorno standard
-      final techsUnavailable = (modifier != null)
-          ? (modifier.tecnicoIndisponibile + modifier.demo)
-          : 0;
-      dailyNMax = (nMax - techsUnavailable).clamp(0, nMax);
-      totalCapacityDays += dailyNMax;
+      totalCapacityDays += TaskValidationService.getDailyCapacity(
+        currDate,
+        nMax,
+        _modifiers,
+      );
     }
     return totalCapacityDays;
-  }
-
-  double calculateTotalCapacity({
-    required int nMax,
-    required double hMax,
-    required DateTime referenceMonth,
-  }) {
-    final lastDay = DateTime(referenceMonth.year, referenceMonth.month + 1, 0);
-    double totalCapacity = 0.0;
-
-    for (int day = 1; day <= lastDay.day; day++) {
-      final currDate = DateTime(referenceMonth.year, referenceMonth.month, day);
-      final normalizedDate = DateTime(currDate.year, currDate.month, currDate.day);
-      final modifier = _modifiers[normalizedDate];
-
-      int dailyNMax = nMax;
-      double dailyHMax = hMax;
-
-      if (modifier != null && modifier.straordinario != null) {
-        final over = modifier.straordinario!;
-        dailyNMax = over.numTecnici;
-        if (over.mezzaGiornata) {
-          dailyHMax = hMax / 2;
-        }
-        totalCapacity += dailyNMax * dailyHMax;
-        continue;
-      }
-
-      // Weekend (Sabato = 6, Domenica = 7 in Dart)
-      if (currDate.weekday >= 6) {
-        continue;
-      }
-
-      if (modifier != null && modifier.chiusuraAziendale) {
-        continue;
-      }
-
-      // Giorno standard
-      final techsUnavailable = (modifier != null)
-          ? (modifier.tecnicoIndisponibile + modifier.demo)
-          : 0;
-      dailyNMax = (nMax - techsUnavailable).clamp(0, nMax);
-      totalCapacity += dailyNMax * dailyHMax;
-    }
-    return totalCapacity;
   }
 
   void _mergeTasks(List<TaskModel> newTasks) {
@@ -301,28 +262,49 @@ class DataState extends ChangeNotifier {
     }
     final List<TaskModel> mergedList = [];
     for (final newT in newTasks) {
-      final existingPartA = _tasks.firstWhere((t) => t.id == '${newT.id}_A', orElse: () => TaskModel(id: '', wJ: 0));
-      final existingPartB = _tasks.firstWhere((t) => t.id == '${newT.id}_B', orElse: () => TaskModel(id: '', wJ: 0));
-      
+      final existingPartA = _tasks.firstWhere(
+        (t) => t.id == '${newT.id}_A',
+        orElse: () => TaskModel(id: '', wJ: 0),
+      );
+      final existingPartB = _tasks.firstWhere(
+        (t) => t.id == '${newT.id}_B',
+        orElse: () => TaskModel(id: '', wJ: 0),
+      );
+
       if (existingPartA.id.isNotEmpty && existingPartB.id.isNotEmpty) {
         final double oldTotalWj = existingPartA.wJ + existingPartB.wJ;
         if ((oldTotalWj - newT.wJ).abs() > 0.01) {
           final double ratio = newT.wJ / oldTotalWj;
-          mergedList.add(existingPartA.copyWith(wJ: existingPartA.wJ * ratio, venditore: newT.venditore));
-          mergedList.add(existingPartB.copyWith(wJ: existingPartB.wJ * ratio, venditore: newT.venditore));
+          mergedList.add(
+            existingPartA.copyWith(
+              wJ: existingPartA.wJ * ratio,
+              venditore: newT.venditore,
+            ),
+          );
+          mergedList.add(
+            existingPartB.copyWith(
+              wJ: existingPartB.wJ * ratio,
+              venditore: newT.venditore,
+            ),
+          );
         } else {
           mergedList.add(existingPartA.copyWith(venditore: newT.venditore));
           mergedList.add(existingPartB.copyWith(venditore: newT.venditore));
         }
       } else {
-        final existingT = _tasks.firstWhere((t) => t.id == newT.id, orElse: () => TaskModel(id: '', wJ: 0));
+        final existingT = _tasks.firstWhere(
+          (t) => t.id == newT.id,
+          orElse: () => TaskModel(id: '', wJ: 0),
+        );
         if (existingT.id.isNotEmpty) {
-          mergedList.add(existingT.copyWith(
-            wJ: newT.wJ,
-            idCommessa: newT.idCommessa,
-            idLavorazione: newT.idLavorazione,
-            venditore: newT.venditore,
-          ));
+          mergedList.add(
+            existingT.copyWith(
+              wJ: newT.wJ,
+              idCommessa: newT.idCommessa,
+              idLavorazione: newT.idLavorazione,
+              venditore: newT.venditore,
+            ),
+          );
         } else {
           mergedList.add(newT);
         }
@@ -337,7 +319,10 @@ class DataState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateTaskProperty(String taskId, TaskModel Function(TaskModel) updater) {
+  void updateTaskProperty(
+    String taskId,
+    TaskModel Function(TaskModel) updater,
+  ) {
     final list = _isSandboxActive ? _draftTasks : _tasks;
     final index = list.indexWhere((t) => t.id == taskId);
     if (index != -1) {
@@ -346,19 +331,60 @@ class DataState extends ChangeNotifier {
     }
   }
 
+  /// Sostituisce atomicamente due task nella collezione attiva con una singola notifica ai listener.
+  /// Se uno dei task non esiste, se gli ID sono duplicati o uguali, o se la validazione fallisce,
+  /// nessuna modifica viene applicata e non viene emessa alcuna notifica.
+  bool replaceTwoTasksAtomically(TaskModel taskA, TaskModel taskB) {
+    if (taskA.id.isEmpty || taskB.id.isEmpty || taskA.id == taskB.id) {
+      return false;
+    }
+
+    final list = _isSandboxActive ? _draftTasks : _tasks;
+    int indexA = -1;
+    int indexB = -1;
+    int countA = 0;
+    int countB = 0;
+
+    for (var i = 0; i < list.length; i++) {
+      final currentId = list[i].id;
+      if (currentId == taskA.id) {
+        indexA = i;
+        countA++;
+      } else if (currentId == taskB.id) {
+        indexB = i;
+        countB++;
+      }
+    }
+
+    if (countA != 1 || countB != 1 || indexA == -1 || indexB == -1) {
+      return false;
+    }
+
+    if (list[indexA].id != taskA.id || list[indexB].id != taskB.id) {
+      return false;
+    }
+
+    list[indexA] = taskA;
+    list[indexB] = taskB;
+
+    debugPrint('[DATA_TASK_BATCH] updated=2 notified=1');
+    notifyListeners();
+    return true;
+  }
+
   void splitTask(String taskId, double hoursA, double hoursB) {
     final list = _isSandboxActive ? _draftTasks : _tasks;
     final index = list.indexWhere((t) => t.id == taskId);
     if (index != -1) {
       final original = list[index];
-      
+
       final taskA = original.copyWith(
         id: '${original.id}_A',
         wJ: hoursA,
         preemptionLock: true,
         isManualModification: true,
       );
-      
+
       final taskB = original.copyWith(
         id: '${original.id}_B',
         wJ: hoursB,
@@ -370,7 +396,7 @@ class DataState extends ChangeNotifier {
         clearStartDateUserJ: true,
         isFixed: false,
       );
-      
+
       list.removeAt(index);
       list.insert(index, taskA);
       list.insert(index + 1, taskB);
@@ -382,11 +408,11 @@ class DataState extends ChangeNotifier {
     final list = _isSandboxActive ? _draftTasks : _tasks;
     final indexA = list.indexWhere((t) => t.id == '${baseTaskId}_A');
     final indexB = list.indexWhere((t) => t.id == '${baseTaskId}_B');
-    
+
     if (indexA != -1 && indexB != -1) {
       final taskA = list[indexA];
       final taskB = list[indexB];
-      
+
       final mergedTask = TaskModel(
         id: baseTaskId,
         wJ: taskA.wJ + taskB.wJ,
@@ -404,8 +430,10 @@ class DataState extends ChangeNotifier {
         penaltySplit: taskA.penaltySplit,
         isManualModification: true,
       );
-      
-      list.removeWhere((t) => t.id == '${baseTaskId}_A' || t.id == '${baseTaskId}_B');
+
+      list.removeWhere(
+        (t) => t.id == '${baseTaskId}_A' || t.id == '${baseTaskId}_B',
+      );
       list.insert(indexA < indexB ? indexA : indexB, mergedTask);
       notifyListeners();
     }
@@ -420,10 +448,16 @@ class DataState extends ChangeNotifier {
       final taskA = list[indexA];
       final taskB = list[indexB];
       final totalHours = taskA.wJ + taskB.wJ;
-      
+
       if (newHoursA > 0 && newHoursA < totalHours) {
-        list[indexA] = taskA.copyWith(wJ: newHoursA, isManualModification: true);
-        list[indexB] = taskB.copyWith(wJ: totalHours - newHoursA, isManualModification: true);
+        list[indexA] = taskA.copyWith(
+          wJ: newHoursA,
+          isManualModification: true,
+        );
+        list[indexB] = taskB.copyWith(
+          wJ: totalHours - newHoursA,
+          isManualModification: true,
+        );
         notifyListeners();
       }
     }
@@ -445,7 +479,10 @@ class DataState extends ChangeNotifier {
   }
 
   void updateTasksKpis(List<dynamic> tasksJson) {
-    AppLogger.info('DATA', "Aggiornamento KPI dei task con i dati calcolati dal backend...");
+    AppLogger.info(
+      'DATA',
+      "Aggiornamento KPI dei task con i dati calcolati dal backend...",
+    );
     final list = _isSandboxActive ? _draftTasks : _tasks;
     for (var taskJson in tasksJson) {
       if (taskJson is! Map<String, dynamic>) continue;
@@ -454,12 +491,15 @@ class DataState extends ChangeNotifier {
       final index = list.indexWhere((t) => t.id == id);
       if (index != -1) {
         list[index] = list[index].copyWith(
-          workingDaysNeeded: (taskJson['working_days_needed'] as num?)?.toInt() ?? 0,
-          workingDaysPlanned: (taskJson['working_days_planned'] as num?)?.toInt() ?? 0,
-          isStarted: taskJson['is_started'] as bool? ?? 
-              (list[index].isStarted || 
-               ((taskJson['progress_real'] as num? ?? 0.0) > 0.0) || 
-               ((taskJson['working_days_planned'] as num? ?? 0) > 0)),
+          workingDaysNeeded:
+              (taskJson['working_days_needed'] as num?)?.toInt() ?? 0,
+          workingDaysPlanned:
+              (taskJson['working_days_planned'] as num?)?.toInt() ?? 0,
+          isStarted:
+              taskJson['is_started'] as bool? ??
+              (list[index].isStarted ||
+                  ((taskJson['progress_real'] as num? ?? 0.0) > 0.0) ||
+                  ((taskJson['working_days_planned'] as num? ?? 0) > 0)),
           isCompletedReal: taskJson['is_completed_real'] as bool? ?? false,
           isCompletedSolver: taskJson['is_completed_solver'] as bool? ?? false,
           progressReal: (taskJson['progress_real'] as num?)?.toDouble() ?? 0.0,
@@ -524,30 +564,43 @@ class DataState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> loadFile(String filePath, String? Function(dynamic) dueDateFormatter) async {
+  Future<bool> loadFile(
+    String filePath,
+    String? Function(dynamic) dueDateFormatter,
+  ) async {
     _lastError = null;
     _isParsing = true;
     _needsColumnMapping = false;
     notifyListeners();
     AppLogger.info('DATA', "Caricamento locale del file: $filePath");
-    
+
     try {
       final rawRows = await compute(ExcelParserService.readExcelRows, filePath);
-      AppLogger.info('DATA', "Ricevute ${rawRows.length} righe dal file Excel.");
-      
-      final newTasks = ExcelParserService.parseTasks(rawRows, dueDateFormatter, filePath: filePath);
+      AppLogger.info(
+        'DATA',
+        "Ricevute ${rawRows.length} righe dal file Excel.",
+      );
+
+      final newTasks = ExcelParserService.parseTasks(
+        rawRows,
+        dueDateFormatter,
+        filePath: filePath,
+      );
       AppLogger.info('DATA', "Parsati ${newTasks.length} task validi.");
 
       if (rawRows.isNotEmpty) {
         _headers = rawRows.first.keys.toList();
       }
-      
+
       _mergeTasks(newTasks);
-      
+
       _isDataLoaded = true;
       return true;
     } on MissingColumnsException catch (e) {
-      AppLogger.warn('DATA', "MissingColumnsException rilevata per il file: ${e.filePath}");
+      AppLogger.warn(
+        'DATA',
+        "MissingColumnsException rilevata per il file: ${e.filePath}",
+      );
       _needsColumnMapping = true;
       _fileHeaders = e.headers;
       _pendingFilePath = filePath;
@@ -569,11 +622,14 @@ class DataState extends ChangeNotifier {
     }
     final filePath = _pendingFilePath!;
     final dueDateFormatter = _pendingDueDateFormatter!;
-    
+
     _lastError = null;
     _isParsing = true;
     notifyListeners();
-    AppLogger.info('DATA', "Riprovo caricamento con mappatura personalizzata: $customMapping");
+    AppLogger.info(
+      'DATA',
+      "Riprovo caricamento con mappatura personalizzata: $customMapping",
+    );
 
     try {
       final rawRows = await compute(ExcelParserService.readExcelRows, filePath);
@@ -597,7 +653,9 @@ class DataState extends ChangeNotifier {
       return true;
     } catch (e) {
       AppLogger.error('DATA', "Errore loadFile con mappatura: $e");
-      _lastError = Failure("Errore durante l'applicazione della mappatura colonne: $e");
+      _lastError = Failure(
+        "Errore durante l'applicazione della mappatura colonne: $e",
+      );
       return false;
     } finally {
       _isParsing = false;
@@ -626,7 +684,10 @@ class DataState extends ChangeNotifier {
     return status.isHardError ? status.message : null;
   }
 
-  TaskValidationStatus validateTaskDetailed(TaskModel t, AppConfigState config) {
+  TaskValidationStatus validateTaskDetailed(
+    TaskModel t,
+    AppConfigState config,
+  ) {
     final allResults = evaluateAllTaskConstraints(config);
     return allResults[t.id] ?? TaskValidationStatus.ok;
   }
@@ -641,7 +702,9 @@ class DataState extends ChangeNotifier {
     return allResults.values.any((s) => s.isSoftWarning);
   }
 
-  Map<String, TaskValidationStatus> evaluateAllTaskConstraints(AppConfigState config) {
+  Map<String, TaskValidationStatus> evaluateAllTaskConstraints(
+    AppConfigState config,
+  ) {
     if (_detailedValidationCache != null) {
       return _detailedValidationCache!;
     }
@@ -676,13 +739,17 @@ class DataState extends ChangeNotifier {
     if (originalIndex != -1) {
       final original = _sourceTasks[originalIndex];
       final list = _isSandboxActive ? _draftTasks : _tasks;
-      
-      list.removeWhere((t) => t.id == baseId || t.id == '${baseId}_A' || t.id == '${baseId}_B');
-      
+
+      list.removeWhere(
+        (t) => t.id == baseId || t.id == '${baseId}_A' || t.id == '${baseId}_B',
+      );
+
       int insertIndex = list.length;
       for (int i = originalIndex + 1; i < _sourceTasks.length; i++) {
         final nextId = _sourceTasks[i].id;
-        final idx = list.indexWhere((t) => t.id == nextId || t.id == '${nextId}_A');
+        final idx = list.indexWhere(
+          (t) => t.id == nextId || t.id == '${nextId}_A',
+        );
         if (idx != -1) {
           insertIndex = idx;
           break;
@@ -761,4 +828,3 @@ class DataState extends ChangeNotifier {
     notifyListeners();
   }
 }
-

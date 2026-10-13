@@ -1,30 +1,31 @@
-# Registro degli Owner Canonici di Responsabilità
+# AcPlanner — Registro Owner Canonici
 
-Questo registro definisce in modo stringente ed esclusivo la paternità delle logiche applicative di **AcPlanner**. L'obiettivo è prevenire la duplicazione del codice (DRY) e mantenere l'architettura pulita e manutenibile.
-
-D'ora in poi, ogni modifica o nuova feature deve rispettare gli owner designati in questa tabella.
+Definisce in modo stringente la paternità esclusiva delle logiche applicative (SSOT - Single Source of Truth) per prevenire derive architetturali e duplicazione del codice.
 
 ---
 
-## 1. Mappa delle Responsabilità Canoniche
+## 1. Mappa delle Responsabilità (SSOT)
 
-| Responsabilità / Logica | Owner Canonico (Modulo/Classe) | Moduli a cui è VIETATO duplicare la logica |
-|:---|:---|:---|
-| **Calcolo dei KPI & Metriche** | `backend/utils.py` (`calculate_kpis_python`) | `KpiEngine` (frontend - solo parsing), `SolverState`, `LayoutState`, widget della UI |
-| **Generazione e Layout della Griglia Gantt** | `backend/utils.py` (`calculate_gantt_grid_python`) | `GanttLayoutEngine` (frontend - solo parsing), `LayoutState`, `GanttChart` |
-| **Sanity Check e Convalida Dati (Backend)** | `backend/utils.py` (`perform_sanity_check`) | `main.py`, `solver.py` |
-| **Sanity Check e Convalida Payload (Client)** | [ApiService](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/services/api_service.dart) (`validateIncomingPayload`) | `SolverState`, `LayoutState` |
-| **Orchestrazione e Reattività di Stato** | [AppEventManager](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/core/app_event_manager.dart) | Inizializzatori locali o callback di UI inline |
-| **Bus di Comunicazione Disaccoppiata** | [AppEventBus](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/core/event_bus.dart) | Stream locali o ChangeNotifierProxyProvider |
-| **Persistenza & I/O Scenari** | [ScenarioService](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/services/scenario_service.dart) | `ScenarioState`, `DataState`, dialog o parser Excel |
-| **Gestione degli Scenari (Stato)** | [ScenarioState](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/state/scenario_state.dart) | Dialog di gestione scenari, `PlannerScreen` |
-| **Generazione del Payload del Solver** | [ApiService](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/services/api_service.dart) | `SolverState`, `DataState`, `AppConfigState` |
-| **Allineamento della Matrice di Output** | `backend/utils.py` (`align_schedule_to_matrix`) | `solver.py` (backend), `SolverState` (frontend), `LayoutState` |
-| **Diagnostica di Infeasibility** | `backend/solver.py` (`_generate_infeasibility_hints`) | `SolverState` (frontend), `InfeasibleDialog` |
-| **Orchestrazione Principale UI** | [PlannerScreen](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/screens/planner_screen.dart) | `LeftSidebar`, `AppHeader`, `HeaderStatsRow`, `DetailsPanel` |
+| Dominio Logico | Owner Canonico | Moduli Vietati (Anti-Pattern) |
+|---|---|---|
+| **Pesi e Parametri Solver** | `backend/models.py` (`SOLVER_SETTINGS_REGISTRY`) | Duplicazione costanti e default in Flutter |
+| **Calcolo KPI e Metriche** | `backend/utils.py` (`calculate_kpis_python`) | `KpiEngine` (Flutter) deve restare passivo al 100% |
+| **Matrice Topologica Gantt** | `backend/utils.py` (`calculate_gantt_grid_python`) | `GanttLayoutEngine` non calcola adiacenze |
+| **Allineamento Corsie Visuali** | `backend/utils.py` (`align_schedule_to_matrix`) | Logiche di spostamento riga in `LayoutState` |
+| **Gestione Ciclo di Vita Job** | `backend/services/job_manager.py` | Accesso diretto/mutazione `jobs[id]` altrove |
+| **Arresto Job (Atomic Stop)** | `backend/services/job_manager.py` (`stop_job`) | Terminazione manuale non lock-protected |
+| **Estrazione Schedule & Progressi** | `backend/core/solver/schedule_extractor.py` | Calcolo progresso isolato in utils o frontend |
+| **Pre-elaborazione & Logica M2** | `backend/core/solver/preprocessor.py` | Mapping timeframe dipendente da GUI/ID |
+| **Diagnostica Infeasibility** | `backend/core/solver/debug_reporter.py` | Inferenza constraint violati su frontend |
+| **Sanity Check Matematico** | `backend/utils.py` (`perform_sanity_check`) | Validazioni equivalenti su `ApiService` |
+| **Mediator Reattività (UI)** | `lib/core/app_event_manager.dart` | Catene complesse di `ProxyProvider` |
+| **Gestione I/O Scenari** | `lib/services/scenario_service.dart` | Lettura/scrittura diretta JSON da `State` |
+| **Design System & Token UI** | `lib/theme.dart` / `lib/core/app_style.dart` | Stili inline (`Color`, magic paddings, inline font sizes) |
+| **Finestre Modali & Dialog Frame** | `lib/widgets/shared/app_modal_window.dart` | Dialog custom senza child-injection canonico |
+| **Bottoni e Card di Sezione** | `lib/widgets/shared/app_standard_button.dart` / `app_section_card.dart` | Styling eterogeneo di `ElevatedButton` o `Container` |
 
 ---
 
-## 2. Regola d'Oro anti-duplicazione
-* **Regola**: Qualsiasi widget o classe che necessiti di calcoli, formattazioni o dati legati alle responsabilità sopra elencate **deve delegare** la chiamata all'owner canonico tramite i metodi pubblici ufficiali o consumando i dati esposti dagli `State` allineati.
-* **Sanzione architetturale**: Nuovi helper locali o duplicazioni matematiche di KPI o vettori di capacità all'interno di classi di UI comporteranno il rigetto immediato della Pull Request.
+## 2. Invariante di De-Duplicazione
+Qualsiasi logica (matematica, topologica, persistenza asincrona) deve essere **strettamente delegata** all'Owner Canonico preposto. 
+Tentativi di re-implementare logiche di calcolo metriche (`KPI`), calcolo posizionale o alterazione diretta dello stato dei job in layer non competenti (es. client Flutter o endpoint API crudi) costituiscono una violazione architetturale critica e bloccante.

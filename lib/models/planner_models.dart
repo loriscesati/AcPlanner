@@ -221,6 +221,10 @@ class TaskModel {
   double get hours => wJ;
   double get oreTot => hours;
 
+  bool get isSplit => id.endsWith('_A') || id.endsWith('_B');
+  bool get isSplitPartA => id.endsWith('_A');
+  bool get isSplitPartB => id.endsWith('_B');
+
   /// Ritorna il numero massimo di tecnici per questo cantiere, usando nMaxLocalJ se presente oppure il valore teorico (1 se hours < hMax, altrimenti 2).
   int effectiveNMaxLocal(double hMax) => nMaxLocalJ ?? (hours < hMax ? 1 : 2);
 

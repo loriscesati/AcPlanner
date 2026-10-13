@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, validator, root_validator, AliasChoices, model_validator
+from pydantic import BaseModel, Field, validator, AliasChoices, model_validator
 from typing import List, Optional, NamedTuple, Any, Dict
 import datetime
 import logging
@@ -197,6 +197,35 @@ SOLVER_SETTINGS_REGISTRY = {
         "deprecated": False,
         "visible_in_ui": True,
     },
+    "front_loading_bias": {
+        "key": "front_loading_bias",
+        "label": "Front Loading Bias",
+        "description": "Moltiplicatore bonus per task nel mese corrente",
+        "group": "Motore",
+        "default": 1.5,
+        "min": 1.0,
+        "max": 2.0,
+        "step": 0.1,
+        "editable": False,
+        "deprecated": False,
+        "visible_in_ui": False,
+    },
+    "penalty_factors": {
+        "key": "penalty_factors",
+        "label": "Fattori Penalità",
+        "description": "Mappa opzionale dei fattori di moltiplicazione e scala delle penalità (base_penalty_factor, time_delay_multiplier)",
+        "group": "Motore",
+        "default": {
+            "base_penalty_factor": 1.0,
+            "time_delay_multiplier": 5.0,
+        },
+        "min": None,
+        "max": None,
+        "step": None,
+        "editable": False,
+        "deprecated": False,
+        "visible_in_ui": False,
+    },
 
 }
 
@@ -310,17 +339,15 @@ class GlobalSettings(BaseModel):
 
 
     front_loading_bias: float = Field(
-        default=1.5,
-        ge=1.0, le=2.0,
-        description="Moltiplicatore bonus per task nel mese corrente"
+        default=SOLVER_SETTINGS_REGISTRY["front_loading_bias"]["default"],
+        ge=SOLVER_SETTINGS_REGISTRY["front_loading_bias"]["min"],
+        le=SOLVER_SETTINGS_REGISTRY["front_loading_bias"]["max"],
+        description=SOLVER_SETTINGS_REGISTRY["front_loading_bias"]["description"]
     )
 
     penalty_factors: Optional[Dict[str, float]] = Field(
-        default_factory=lambda: {
-            "base_penalty_factor": 1.0,
-            "time_delay_multiplier": 5.0
-        },
-        description="Mappa opzionale dei fattori di moltiplicazione e scala delle penalità (base_penalty_factor, time_delay_multiplier)"
+        default_factory=lambda: dict(SOLVER_SETTINGS_REGISTRY["penalty_factors"]["default"]),
+        description=SOLVER_SETTINGS_REGISTRY["penalty_factors"]["description"]
     )
 
 
@@ -483,6 +510,28 @@ class JobStatusResponse(BaseModel):
     gantt_grid: Optional[List[Dict[str, Any]]] = None
     include_summary_only: Optional[bool] = Field(default=False, description="Indica se il payload restituisce solo un riepilogo a causa del numero elevato di task")
     pagination_summary: Optional[Dict[str, Any]] = Field(default=None, description="Riepilogo della paginazione (has_more, count, total)")
+
+    @model_validator(mode='before')
+    @classmethod
+    def sanitize_payload(cls, data: Any) -> Any:
+        """
+        Validazione strutturale e sanitizzazione automatica del payload prima della serializzazione:
+        se len(tasks) > 5000, attiva include_summary_only e popola pagination_summary.
+        """
+        if isinstance(data, dict):
+            task_list = data.get("tasks")
+            max_limit = 5000
+            if task_list and len(task_list) > max_limit:
+                total_count = len(task_list)
+                data = dict(data)
+                data["tasks"] = task_list[:max_limit]
+                data["include_summary_only"] = True
+                data["pagination_summary"] = {
+                    "has_more": True,
+                    "count": max_limit,
+                    "total": total_count
+                }
+        return data
 
 
 print("[CONFIG] CONFIG_CLEANUP_V2_OK")

@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../core/app_style.dart';
 import '../../models/planner_models.dart';
 import '../../models/task_validation_model.dart';
 import '../../state/app_config_state.dart';
 import '../../state/data_state.dart';
-import '../shared/dialog_frame.dart';
+import '../shared/index.dart';
 import '../shared/app_notification.dart';
 import 'task_management/task_management_header.dart';
 import 'task_management/task_management_table.dart';
@@ -60,7 +61,7 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
     final double hMax = config.hMax;
     final Set<String> baseTaskIdsToMergeAndSplit = {};
     for (final task in data.tasks) {
-      if (task.id.endsWith('_A') || task.id.endsWith('_B')) {
+      if (task.isSplit) {
         final baseId = task.id.substring(0, task.id.length - 2);
         baseTaskIdsToMergeAndSplit.add(baseId);
       }
@@ -130,52 +131,32 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
   void _handleClose(
     BuildContext context,
     DataState data,
-    ColorScheme colorScheme,
   ) {
     if (data.hasSandboxChanges) {
-      AppDialog.show(
+      AppModalWindow.show(
         context: context,
-        child: BaseDialogFrame(
-          width: 500,
-          onClose: () => Navigator.pop(context),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DialogHeader(
-                icon: Icons.warning_amber_rounded,
-                title: "Scartare le modifiche?",
-                headerColor: colorScheme.error,
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                "Sono presenti modifiche non salvate nella Gestione Cantieri. Vuoi scartare le modifiche effettuate o tornare alla gestione?",
-                style: TextStyle(height: 1.4, fontSize: 14),
-              ),
-              const SizedBox(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text("Torna indietro"),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: colorScheme.error,
-                    ),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      data.discardSandbox();
-                      Navigator.pop(context);
-                    },
-                    child: const Text("Scarta modifiche"),
-                  ),
-                ],
-              ),
-            ],
+        width: 500,
+        title: "Scartare le modifiche?",
+        icon: Icons.warning_amber_rounded,
+        headerColor: AppColors.error,
+        actions: [
+          AppStandardButton.outlined(
+            label: "Torna indietro",
+            onPressed: () => Navigator.pop(context),
           ),
+          const SizedBox(width: AppSpacings.s),
+          AppStandardButton.danger(
+            label: "Scarta modifiche",
+            onPressed: () {
+              Navigator.pop(context);
+              data.discardSandbox();
+              Navigator.pop(context);
+            },
+          ),
+        ],
+        child: Text(
+          "Sono presenti modifiche non salvate nella Gestione Cantieri. Vuoi scartare le modifiche effettuate o tornare alla gestione?",
+          style: AppTypography.bodyMedium.copyWith(height: 1.4),
         ),
       );
     } else {
@@ -188,7 +169,6 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
     BuildContext context,
     DataState data,
     AppConfigState config,
-    ColorScheme colorScheme,
   ) {
     final validationResults = data.evaluateAllTaskConstraints(config);
     final hardErrors =
@@ -197,121 +177,85 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
         validationResults.values.where((s) => s.isSoftWarning).toList();
 
     if (hardErrors.isNotEmpty) {
-      AppDialog.show(
+      AppModalWindow.show(
         context: context,
-        child: BaseDialogFrame(
-          width: 520,
-          onClose: () => Navigator.pop(context),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DialogHeader(
-                icon: Icons.error_outline_rounded,
-                title: "Impossibile Salvare (${hardErrors.length} Errori Bloccanti)",
-                headerColor: colorScheme.error,
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                "Sono presenti errori di capacità o date che impediscono la risoluzione matematica da parte del solver OR-Tools:",
-                style: TextStyle(height: 1.4, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: hardErrors.map((err) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 8.0),
-                        child: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: colorScheme.errorContainer.withValues(
-                              alpha: 0.15,
-                            ),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: colorScheme.error.withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: Text(
-                            "• ${err.message}",
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colorScheme.error,
-                              fontWeight: FontWeight.w600,
-                            ),
+        width: 520,
+        title: "Impossibile Salvare (${hardErrors.length} Errori Bloccanti)",
+        icon: Icons.error_outline_rounded,
+        headerColor: AppColors.error,
+        actions: [
+          AppStandardButton.primary(
+            label: "Modifica Cantieri",
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              "Sono presenti errori di capacità o date che impediscono la risoluzione matematica da parte del solver OR-Tools:",
+              style: AppTypography.bodySmall.copyWith(height: 1.4),
+            ),
+            const SizedBox(height: AppSpacings.s),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: hardErrors.map((err) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacings.xs),
+                      child: AppSectionCard.error(
+                        padding: AppSpacings.paddingSM,
+                        child: Text(
+                          "• ${err.message}",
+                          style: AppTypography.caption.copyWith(
+                            color: AppColors.error,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      );
-                    }).toList(),
-                  ),
+                      ),
+                    );
+                  }).toList(),
                 ),
               ),
-              const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text("Modifica Cantieri"),
-                  ),
-                ],
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
       return;
     }
 
     if (softWarnings.isNotEmpty) {
-      AppDialog.show(
+      AppModalWindow.show(
         context: context,
-        child: BaseDialogFrame(
-          width: 520,
-          onClose: () => Navigator.pop(context),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DialogHeader(
-                icon: Icons.warning_amber_rounded,
-                title: "Avviso di Frammentazione",
-                headerColor: Colors.amber.shade900,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                "Tutti i vincoli hard sono rispettati. Tuttavia, per ${softWarnings.length} cantieri il solver sarà costretto a frammentare l'esecuzione in più blocchi distanziati perché alcuni giorni successivi risultano già saturi.",
-                style: const TextStyle(height: 1.4, fontSize: 13),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text("Modifica Cantieri"),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton(
-                    onPressed: () {
-                      AppNotification.showSuccess(
-                        context,
-                        "Modifiche ai cantieri applicate con successo.",
-                      );
-                      Navigator.pop(context);
-                      data.applySandbox();
-                      Navigator.pop(context);
-                    },
-                    child: const Text("Procedi Comunque"),
-                  ),
-                ],
-              ),
-            ],
+        width: 520,
+        title: "Avviso di Frammentazione",
+        icon: Icons.warning_amber_rounded,
+        headerColor: AppColors.warningAmberDark,
+        actions: [
+          AppStandardButton.outlined(
+            label: "Modifica Cantieri",
+            onPressed: () => Navigator.pop(context),
           ),
+          const SizedBox(width: AppSpacings.s),
+          AppStandardButton.warning(
+            label: "Procedi Comunque",
+            onPressed: () {
+              AppNotification.showSuccess(
+                context,
+                "Modifiche ai cantieri applicate con successo.",
+              );
+              Navigator.pop(context);
+              data.applySandbox();
+              Navigator.pop(context);
+            },
+          ),
+        ],
+        child: Text(
+          "Tutti i vincoli hard sono rispettati. Tuttavia, per ${softWarnings.length} cantieri il solver sarà costretto a frammentare l'esecuzione in più blocchi distanziati perché alcuni giorni successivi risultano già saturi.",
+          style: AppTypography.bodySmall.copyWith(height: 1.4),
         ),
       );
       return;
@@ -329,14 +273,13 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
   Widget build(BuildContext context) {
     final config = context.watch<AppConfigState>();
     final data = context.watch<DataState>();
-    final colorScheme = Theme.of(context).colorScheme;
 
     final allValidation = data.evaluateAllTaskConstraints(config);
 
     // 1. Filtra i task per Categoria e Ricerca
     final List<TaskModel> filteredTasks = data.tasks.where((t) {
       // Filtro per Categoria (Stat Cards)
-      if (_categoryFilter == 'split' && !(t.id.endsWith('_A') || t.id.endsWith('_B'))) {
+      if (_categoryFilter == 'split' && !t.isSplit) {
         return false;
       }
       if (_categoryFilter == 'manual' && !t.isManualModification) {
@@ -395,11 +338,9 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
     });
 
     // 3. Statistiche e Validazioni Generali
-    final int totalTasks = data.tasks.length;
-    final int splitTasks =
-        data.tasks.where((t) => t.id.endsWith('_A') || t.id.endsWith('_B')).length ~/ 2;
-    final int manualOverrides =
-        data.tasks.where((t) => t.isManualModification).length;
+    final int totalTasks = data.totalTasksCount;
+    final int splitTasks = data.splitTasksCount;
+    final int manualOverrides = data.manualModificationsCount;
     final int invalidCount =
         allValidation.values.where((s) => !s.isOk).length;
 
@@ -412,11 +353,11 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
           _searchFocusNode.requestFocus();
         },
       },
-      child: BaseDialogFrame(
+      child: AppModalWindow(
         width: 1250,
         height: 820,
-        onSave: () => _handleSave(context, data, config, colorScheme),
-        onClose: () => _handleClose(context, data, colorScheme),
+        onSave: () => _handleSave(context, data, config),
+        onClose: () => _handleClose(context, data),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -440,7 +381,7 @@ class _TaskManagementDialogState extends State<TaskManagementDialog> {
               onCategoryFilterChanged: (cat) => setState(() => _categoryFilter = cat),
               searchFocusNode: _searchFocusNode,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: AppSpacings.l),
             Expanded(
               child: TaskManagementTable(
                 tasks: filteredTasks,

@@ -313,27 +313,35 @@ class _GanttChartState extends State<GanttChart> {
     }
 
     if (action == 'execute') {
-      final swapped = solver.executeSwap(
-        targetTask!,
-        config,
-        context.read<DataState>(),
-      );
-      if (swapped) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            updateGanttView();
-          }
-        });
-        AppLogger.info(
-          'GANTT',
-          '[SWAP_DONE] source=${currentSwapSource.id} target=${targetTask.id}',
-        );
-        AppNotification.showSuccess(
-          context,
-          'Date scambiate: ${currentSwapSource.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
-          duration: const Duration(seconds: 3),
-        );
-      }
+      if (solver.isSwapPending) return true;
+      final source = currentSwapSource;
+      final data = context.read<DataState>();
+      () async {
+        final swapped = await solver.executeSwap(targetTask!, config, data);
+        if (!mounted) return;
+        if (swapped) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              updateGanttView();
+            }
+          });
+          AppLogger.info(
+            'GANTT',
+            '[SWAP_DONE] source=${source.id} target=${targetTask.id}',
+          );
+          AppNotification.showSuccess(
+            context,
+            'Date scambiate: ${source.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
+            duration: const Duration(seconds: 3),
+          );
+        } else {
+          AppNotification.showError(
+            context,
+            solver.lastError?.message ??
+                'Impossibile completare lo scambio date.',
+          );
+        }
+      }();
     } else {
       _cancelSwapMode();
     }
@@ -783,10 +791,9 @@ class _GanttChartState extends State<GanttChart> {
             config.overtimeLimit,
           )
         : null;
-    final lockedTaskIds = allTasks
-        .where((t) => t.isFixed || t.preemptionLock)
-        .map((t) => t.id)
-        .toSet();
+    final lockedTaskIds = context.select<DataState, Set<String>>(
+      (dataState) => dataState.lockedTaskIds,
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         const dateColWidth = 100.0;
@@ -1743,23 +1750,28 @@ class _WipTaskCardState extends State<_WipTaskCard> {
       items: <PopupMenuEntry<dynamic>>[
         if (isSwapActive) ...[
           PopupMenuItem(
-            enabled: isCompatible,
-            onTap: () {
-              if (isCompatible) {
-                final swapped = solver.executeSwap(
-                  task,
-                  config,
-                  context.read<DataState>(),
-                );
+            enabled: isCompatible && !solver.isSwapPending,
+            onTap: () async {
+              if (isCompatible && !solver.isSwapPending) {
+                final source = swapSource;
+                final data = context.read<DataState>();
+                final swapped = await solver.executeSwap(task, config, data);
+                if (!context.mounted) return;
                 if (swapped) {
                   AppLogger.info(
                     'GANTT',
-                    '[SWAP_DONE_WIP] source=${swapSource.id} target=${task.id}',
+                    '[SWAP_DONE_WIP] source=${source.id} target=${task.id}',
                   );
                   AppNotification.showSuccess(
                     context,
-                    'Date scambiate: ${swapSource.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
+                    'Date scambiate: ${source.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
                     duration: const Duration(seconds: 3),
+                  );
+                } else {
+                  AppNotification.showError(
+                    context,
+                    solver.lastError?.message ??
+                        'Impossibile completare lo scambio date.',
                   );
                 }
               }

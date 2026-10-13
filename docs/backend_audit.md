@@ -1,61 +1,54 @@
 # AcPlanner — Audit & Invarianti Architetturali Backend
 
 ## 1. Scopo
-Documento di riferimento per l'architettura del backend Python (FastAPI + OR-Tools CP-SAT). Definisce gli endpoint ufficiali, la pipeline di calcolo, i modelli canonici ed i guardrail anti-drift col frontend.
+Memoria tecnica ad alta densità per l'architettura del backend Python (FastAPI + OR-Tools CP-SAT). Documenta invarianti architetturali, state management, modelli canonici e difese anti-drift.
 
 ---
 
-## 2. Endpoint Attivi (`backend/main.py`)
-
-| Metodo | Path | Descrizione | Modello Input / Output |
-|---|---|---|---|
-| `POST` | `/optimize` | Avvia un job di ottimizzazione asincrono | `OptimizationRequest` ──► `JobStartResponse` (`job_id`) |
-| `GET` | `/status/{job_id}` | Polling stato job, metriche e risultati | Path parameter ──► `JobStatusResponse` |
-| `GET` | `/metadata/schema` | Espone lo schema OpenAPI Pydantic dei pesi | Query/Response ──► JSON Schema `GlobalSettings` |
-| `GET` | `/health` | Diagnostic ping di disponibilità backend | None ──► `{ "status": "ok" }` |
-
----
-
-## 3. Pipeline Backend
-
-1. **Ingestione & Validazione (`main.py`)**: Valida `OptimizationRequest` tramite Pydantic.
-2. **Preprocessing (`core/solver/preprocessor.py`)**: Profilatura ore, pruning date, verifica compatibilità hard.
-3. **Building Modello CP-SAT (`core/solver/model_builder.py`)**: Allocazione variabili sparse ed intervalli compatti (`AddCumulative`).
-4. **Funzione Obiettivo (`core/solver/objective_builder.py`)**: Applicazione pesi pesati (SSOT `backend/models.py`).
-5. **Solving (`core/solver/solver_engine.py`)**: Esecuzione CP-SAT multithread con timeout `max_time_in_seconds`.
-6. **Post-Processing Visivo (`utils.py`)**: `align_schedule_to_matrix` (Greedy lane matching).
-7. **KPI & Griglia Gantt (`utils.py`)**: `calculate_kpis_python` + `calculate_gantt_grid_python`.
-8. **Sanity Check (`utils.py`)**: `perform_sanity_check` solleva `BackendConsistencyError` in caso di difformità.
+## 2. Endpoint HTTP (`backend/main.py`)
+| Metodo | Path | Descrizione |
+|---|---|---|
+| `POST` | `/optimize` | Avvia job di ottimizzazione asincrono (`OptimizationRequest` ──► `JobStartResponse`). |
+| `GET` | `/status/{job_id}` | Polling asincrono: stato, metriche, progressi e risultati completi. |
+| `POST` | `/optimize/stop/{job_id}` | Arresto atomico e thread-safe del job (delega a `JobManager.stop_job`). |
+| `GET` | `/metadata/schema` | Espone OpenAPI JSON Schema di `GlobalSettings` per frontend. |
+| `GET` | `/health` | Diagnostic ping di disponibilità backend (`{"status": "ok"}`). |
 
 ---
 
-## 4. Modelli Canonici (`backend/models.py`)
-
-- **`SOLVER_SETTINGS_REGISTRY`**: **Single Source of Truth (SSOT)** per default, min, max, step e visibilità UI dei 10 parametri regolabili + 4 parametri generali.
-- **`GlobalSettings`**: Modello Pydantic con validatori rigorosi (`ge`, `le`, `multiple_of`) generati dal registry.
-- **`JobStatusResponse`**: Modello Pydantic della risposta di polling (contiene `schedule`, `kpis`, `gantt_grid`, `formatted_results`).
-
----
-
-## 5. Post-Processing Canonico (`backend/utils.py`)
-
-- **`align_schedule_to_matrix`**:
-  - Sovrascrive gli ID tecnici nominali del solver (`T1`, `T2`) riassegnandoli a colonne visive trasparenti (`1..N_max`).
-  - Minimizza i salti di corsia orizzontali per garantire la stabilità di rendering della griglia.
-- **Ricalcolo Residuo Terminal Day**:
-  - Python ricalcola analiticamente la quota oraria esatta del turno terminale per cantieri con residui di ore.
+## 3. Gestione Stato Asincrono (`JobManager`)
+- **Thread Safety**: Ogni operazione di scrittura sui job (es. `update_job`, `stop_job`) è protetta dal lock reentrante `_lock`. Vietato l'accesso o la mutazione diretta del dizionario `jobs[jid]`.
+- **Atomic Stop**: Il metodo `stop_job(job_id)` è l'unico punto di ingresso per cancellare un job, marcando simultaneamente `status="stopped"` e `stop_requested=True`.
+- **Diagnostics Lifecycle**: I diagnostici di infeasibility (`solverDiagnostics`) vengono passati come `kwargs` a `update_job`. Sopravvivono all'operazione di `pruning` (eliminazione dei payload pesanti sui job vecchi) ma vengono rimossi durante l'`eviction` (capacità massima storia raggiunta). Logging gestito come fire-and-forget: `[JOB_DIAGNOSTICS] action=update_requested`.
 
 ---
 
-## 6. Guardrail Anti-Drift
-
-- **Anti-Drift Schema Test**: `test_solver_settings_schema_drift` in `backend/test_split_tasks.py` assicura che ogni campo visibile in `SOLVER_SETTINGS_REGISTRY` sia presente in `GlobalSettings` e viceversa.
-- **SSOT Calcoli Metriche**: Tutta la matematica dei KPI risiede in `calculate_kpis_python`. È vietato spostare o duplicare calcoli KPI nel frontend.
-- **Sanity Check Obbligatorio**: `perform_sanity_check` valida che le ore totali del Gantt e dei KPI coincidano prima di segnare il job come `done`.
+## 4. Pipeline di Ottimizzazione CP-SAT
+1. **Ingestione**: Validazione Pydantic rigorosa via `OptimizationRequest`.
+2. **Preprocessing**: Profilatura ore, pruning date, calcolo M2 (scorporato dal suffisso ID `_B`, basato solo su logica di timeframe temporali).
+3. **Modellazione (`model_builder.py`)**: Allocazione variabili CP-SAT (`AddCumulative`, intervals, booleans).
+4. **Obiettivo (`objective_builder.py`)**: Applicazione pesi (`SOLVER_SETTINGS_REGISTRY`).
+5. **Solving (`solver_engine.py`)**: Multithreading, timeout (`max_time_in_seconds`), callback di polling check `stop_requested`.
+6. **Estrazione**: Propagazione coerente di `H_max` configurato nel calcolo dei progressi task.
+7. **Post-Processing (`utils.py`)**: `align_schedule_to_matrix` (Stabilità della griglia Gantt e ottimizzazione salti riga).
+8. **KPI & Sanity Check**: `calculate_kpis_python` calcola e valida la quadratura matematica ore. In caso di difformità solleva `BackendConsistencyError`.
 
 ---
 
-## 7. Legacy / Fuori Scope
+## 5. Modelli e SSOT (Single Source of Truth)
+- **`SOLVER_SETTINGS_REGISTRY` (`models.py`)**: SSOT assoluta per parametri e pesi (default, range, step, label UI).
+- **`GlobalSettings`**: Validazione strict generata dinamicamente dal registry (`ge`, `le`, `multiple_of`).
+- **`calculate_kpis_python`**: SSOT per le logiche dei KPI aziendali. Vietato ricalcolare metriche equivalenti sul frontend.
 
-- **`backend/layout_solver.py`**: Modulo storico deprecato e svuotato (77 byte). Inattivo.
-- **Variabili Step-Based V1**: Rimosse dal modello CP-SAT (nessun uso di `step_comp` o `step_on_day`).
+---
+
+## 6. Guardrails e Invarianti
+- **Anti-Drift Schema**: `test_solver_settings_schema_drift` impedisce discrepanze tra chiavi del registry e modello Pydantic.
+- **Sanity Check Job**: Impedisce il salvataggio in stato `done` se il totale ore posizionate non coincide col computo metriche KPI.
+- **Pruning Payload**: Snellimento automatico (`max_jobs_history`) dei vecchi job in RAM svuotando `gantt_grid` e `schedule` per evitare OOM, mantenendo solo status e diagnostica.
+
+---
+
+## 7. Legacy e Fuori Scope
+- `backend/layout_solver.py`: Modulo storico deprecato (77 byte, inattivo).
+- Variabili Step-Based V1: Architettura `step_comp` e `step_on_day` sostituita interamente da Intervals base.

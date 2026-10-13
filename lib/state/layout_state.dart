@@ -1,11 +1,8 @@
 import 'package:flutter/material.dart';
 import '../widgets/gantt/gantt_layout_engine.dart';
-import '../models/planner_models.dart';
 import 'solver_state.dart';
 import 'data_state.dart';
 import 'app_config_state.dart';
-
-
 
 enum GanttCalendarViewMode {
   none,
@@ -38,24 +35,27 @@ class LayoutState extends ChangeNotifier {
     _showKpis = !_showKpis;
     notifyListeners();
   }
-  List<ProjectDetail> get projects => _lastKpiProjects;
-  List<ProjectDetail> _lastKpiProjects = [];
 
-  void handleConfigUpdated(AppConfigState config, SolverState solver, DataState data) {
+  /// Canonical layout refresh method
+  void refreshLayout({
+    required SolverState solver,
+    required DataState data,
+    required AppConfigState config,
+  }) {
     _refreshLayout(solver, data, config);
   }
 
-  void handleDataUpdated(DataState data, SolverState solver, AppConfigState config) {
-    _refreshLayout(solver, data, config);
-  }
+  // Deprecated handlers forwarding to canonical refreshLayout
+  void handleConfigUpdated(AppConfigState config, SolverState solver, DataState data) =>
+      refreshLayout(solver: solver, data: data, config: config);
 
-  void handleSolverUpdated(SolverState solver, DataState data, AppConfigState config) {
-    _refreshLayout(solver, data, config);
-  }
+  void handleDataUpdated(DataState data, SolverState solver, AppConfigState config) =>
+      refreshLayout(solver: solver, data: data, config: config);
+
+  void handleSolverUpdated(SolverState solver, DataState data, AppConfigState config) =>
+      refreshLayout(solver: solver, data: data, config: config);
 
   void _refreshLayout(SolverState solver, DataState data, AppConfigState config) {
-    _lastKpiProjects = solver.kpiResult.projects;
-
     final formattedResults = solver.formattedResults;
     if (formattedResults == null || formattedResults.isEmpty) {
       if (_ganttLayoutResult != null) {
