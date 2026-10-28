@@ -7,6 +7,7 @@ import '../core/failure.dart';
 import '../services/excel_parser_service.dart';
 import '../services/task_validation_service.dart';
 import 'app_config_state.dart';
+import 'drafting_state.dart';
 import '../core/event_bus.dart';
 
 class DataState extends ChangeNotifier {
@@ -329,6 +330,243 @@ class DataState extends ChangeNotifier {
       list[index] = updater(list[index]);
       notifyListeners();
     }
+  }
+
+  bool _isDayWorkable(DateTime date, {bool isTrasferta = false}) {
+    if (isTrasferta) return true;
+    final normalized = DateTime(date.year, date.month, date.day);
+    final mod = modifiers[normalized];
+    if (mod != null && mod.chiusuraAziendale) return false;
+    if (mod?.straordinario != null) return true;
+    if (date.weekday == DateTime.saturday || date.weekday == DateTime.sunday) {
+      return false;
+    }
+    return true;
+  }
+
+  DateTime _advanceWorkableDays(
+    DateTime start,
+    int deltaDays, {
+    bool isTrasferta = false,
+  }) {
+    DateTime curr = DateTime(start.year, start.month, start.day);
+
+    if (deltaDays > 0) {
+      int remaining = deltaDays;
+      while (remaining > 0) {
+        curr = DateTime(curr.year, curr.month, curr.day + 1);
+        if (_isDayWorkable(curr, isTrasferta: isTrasferta)) {
+          remaining--;
+        }
+      }
+    } else if (deltaDays < 0) {
+      int remaining = -deltaDays;
+      while (remaining > 0) {
+        curr = DateTime(curr.year, curr.month, curr.day - 1);
+        if (_isDayWorkable(curr, isTrasferta: isTrasferta)) {
+          remaining--;
+        }
+      }
+    }
+
+    while (!_isDayWorkable(curr, isTrasferta: isTrasferta)) {
+      curr = DateTime(curr.year, curr.month, curr.day + 1);
+    }
+
+    return curr;
+  }
+
+  @visibleForTesting
+  DateTime advanceWorkableDays(
+    DateTime start,
+    int deltaDays, {
+    bool isTrasferta = false,
+  }) =>
+      _advanceWorkableDays(start, deltaDays, isTrasferta: isTrasferta);
+
+  int _computeTaskDurationDays(TaskModel task) {
+    if (task.customVector != null && task.customVector!.isNotEmpty) {
+      return task.customVector!.length;
+    }
+    final vec = task.calculateRequiredWorkforceVector(hMax: 6.5);
+    if (vec.isNotEmpty) {
+      return vec.length;
+    }
+    return (task.wJ / 6.5).ceil().clamp(1, 999);
+  }
+
+  void applyDraftOverrides(List<DraftOverride> overrides) {
+    if (overrides.isEmpty) return;
+
+    final list = _isSandboxActive ? _draftTasks : _tasks;
+    bool anyChanged = false;
+
+    for (final override in overrides) {
+      if (override.originalDays.isEmpty) continue;
+
+      final index = list.indexWhere((t) => t.id == override.taskId);
+      if (index == -1) continue;
+
+      final minDate = override.originalDays.reduce(
+        (a, b) => a.isBefore(b) ? a : b,
+      );
+
+      final task = list[index];
+      final totalDays = _computeTaskDurationDays(task);
+      final selectedDaysCount = override.originalDays.length;
+
+      if (selectedDaysCount < totalDays && totalDays > 1) {
+        final double hoursB = double.parse(
+          ((task.wJ * selectedDaysCount) / totalDays).toStringAsFixed(2),
+        );
+        final double hoursA = double.parse(
+          (task.wJ - hoursB).toStringAsFixed(2),
+        );
+
+        splitTask(override.taskId, hoursA, hoursB);
+
+        final indexB = list.indexWhere((t) => t.id == '${override.taskId}_B');
+        if (indexB != -1) {
+          final targetTask = list[indexB];
+          final newDate = _advanceWorkableDays(
+            minDate,
+            override.deltaDays,
+            isTrasferta: targetTask.isTrasferta ?? false,
+          );
+          final dateStr =
+              '${newDate.year.toString().padLeft(4, '0')}-${newDate.month.toString().padLeft(2, '0')}-${newDate.day.toString().padLeft(2, '0')}';
+
+          list[indexB] = targetTask.copyWith(
+            startDateUserJ: dateStr,
+            isFixed: true,
+            isStandby: false,
+            isManualModification: true,
+          );
+          anyChanged = true;
+        }
+      } else {
+        final newDate = _advanceWorkableDays(
+          minDate,
+          override.deltaDays,
+          isTrasferta: task.isTrasferta ?? false,
+        );
+        final dateStr =
+            '${newDate.year.toString().padLeft(4, '0')}-${newDate.month.toString().padLeft(2, '0')}-${newDate.day.toString().padLeft(2, '0')}';
+
+        list[index] = task.copyWith(
+          startDateUserJ: dateStr,
+          isFixed: true,
+          isManualModification: true,
+        );
+        anyChanged = true;
+      }
+    }
+
+    if (anyChanged) {
+      notifyListeners();
+    }
+  }
+
+  /// Esegue lo swap interattivo N-a-M tra una selezione sorgente e una lista di selezioni target.
+  /// Gestisce lo split granulare delle porzioni parziali, scambia le date di inizio minime
+  /// tra sorgente e target, contrassegna i task come fissi/modificati manualmente e notifica i listener.
+  void executeInteractiveSwap(
+    DraftSelection source,
+    List<DraftSelection> targets,
+  ) {
+    if (source.selectedDays.isEmpty || targets.isEmpty) return;
+
+    final list = _isSandboxActive ? _draftTasks : _tasks;
+
+    final minSourceDate = source.selectedDays.reduce(
+      (a, b) => a.isBefore(b) ? a : b,
+    );
+    final allTargetDays = targets.expand((t) => t.selectedDays).toSet();
+    if (allTargetDays.isEmpty) return;
+
+    final minTargetDate = allTargetDays.reduce(
+      (a, b) => a.isBefore(b) ? a : b,
+    );
+
+    final String minSourceDateStr =
+        '${minSourceDate.year.toString().padLeft(4, '0')}-${minSourceDate.month.toString().padLeft(2, '0')}-${minSourceDate.day.toString().padLeft(2, '0')}';
+    final String minTargetDateStr =
+        '${minTargetDate.year.toString().padLeft(4, '0')}-${minTargetDate.month.toString().padLeft(2, '0')}-${minTargetDate.day.toString().padLeft(2, '0')}';
+
+    // 1. Split e identificazione porzione sorgente
+    String activeSourceTaskId = source.taskId;
+    final sourceIndex = list.indexWhere((t) => t.id == source.taskId);
+    if (sourceIndex != -1) {
+      final sourceTask = list[sourceIndex];
+      final totalDays = _computeTaskDurationDays(sourceTask);
+      final selectedDaysCount = source.selectedDays.length;
+
+      if (selectedDaysCount < totalDays && totalDays > 1) {
+        final double hoursB = double.parse(
+          ((sourceTask.wJ * selectedDaysCount) / totalDays).toStringAsFixed(2),
+        );
+        final double hoursA = double.parse(
+          (sourceTask.wJ - hoursB).toStringAsFixed(2),
+        );
+
+        splitTask(source.taskId, hoursA, hoursB);
+        activeSourceTaskId = '${source.taskId}_B';
+      }
+    }
+
+    // 2. Split e identificazione porzioni target
+    final List<String> activeTargetTaskIds = [];
+    for (final target in targets) {
+      String activeTargetId = target.taskId;
+      final targetIndex = list.indexWhere((t) => t.id == target.taskId);
+      if (targetIndex != -1) {
+        final targetTask = list[targetIndex];
+        final totalDays = _computeTaskDurationDays(targetTask);
+        final selectedDaysCount = target.selectedDays.length;
+
+        if (selectedDaysCount < totalDays && totalDays > 1) {
+          final double hoursB = double.parse(
+            ((targetTask.wJ * selectedDaysCount) / totalDays).toStringAsFixed(2),
+          );
+          final double hoursA = double.parse(
+            (targetTask.wJ - hoursB).toStringAsFixed(2),
+          );
+
+          splitTask(target.taskId, hoursA, hoursB);
+          activeTargetId = '${target.taskId}_B';
+        }
+      }
+      activeTargetTaskIds.add(activeTargetId);
+    }
+
+    // 3. Lo Scambio:
+    // Assegna la data d'inizio del target alla porzione sorgente
+    final finalSourceIndex = list.indexWhere((t) => t.id == activeSourceTaskId);
+    if (finalSourceIndex != -1) {
+      final task = list[finalSourceIndex];
+      list[finalSourceIndex] = task.copyWith(
+        startDateUserJ: minTargetDateStr,
+        isFixed: true,
+        isStandby: false,
+        isManualModification: true,
+      );
+    }
+
+    // Assegna la data d'inizio della sorgente alle porzioni target
+    for (final targetId in activeTargetTaskIds) {
+      final finalTargetIndex = list.indexWhere((t) => t.id == targetId);
+      if (finalTargetIndex != -1) {
+        final task = list[finalTargetIndex];
+        list[finalTargetIndex] = task.copyWith(
+          startDateUserJ: minSourceDateStr,
+          isFixed: true,
+          isStandby: false,
+          isManualModification: true,
+        );
+      }
+    }
+
+    notifyListeners();
   }
 
   /// Sostituisce atomicamente due task nella collezione attiva con una singola notifica ai listener.
@@ -717,9 +955,6 @@ class DataState extends ChangeNotifier {
     return results;
   }
 
-  int getDailyNMax(DateTime date, AppConfigState config) {
-    return TaskValidationService.getDailyNMax(date, config, _modifiers);
-  }
 
   void restoreOriginalTasks() {
     if (_isSandboxActive) {

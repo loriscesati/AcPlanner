@@ -45,15 +45,6 @@ class LayoutState extends ChangeNotifier {
     _refreshLayout(solver, data, config);
   }
 
-  // Deprecated handlers forwarding to canonical refreshLayout
-  void handleConfigUpdated(AppConfigState config, SolverState solver, DataState data) =>
-      refreshLayout(solver: solver, data: data, config: config);
-
-  void handleDataUpdated(DataState data, SolverState solver, AppConfigState config) =>
-      refreshLayout(solver: solver, data: data, config: config);
-
-  void handleSolverUpdated(SolverState solver, DataState data, AppConfigState config) =>
-      refreshLayout(solver: solver, data: data, config: config);
 
   void _refreshLayout(SolverState solver, DataState data, AppConfigState config) {
     final formattedResults = solver.formattedResults;

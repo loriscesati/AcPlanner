@@ -2,11 +2,13 @@
 
 ## 1. Architettura & Pipeline CP-SAT
 Il motore ottimizza l'allocazione mensile dei cantieri rispettando capacità risorse/veicoli.
-- **Preprocessor (`preprocessor.py`)**: Valida vincoli hard, esegue pruning e profila timeframes (incluso M2 svincolato dall'ID).
+- **Preprocessor (`preprocessor.py` / `time_utils.py`)**: Valida vincoli hard, normalizza date lavorative/orizzonti temporali ed esegue profiling timeframes (M2 svincolato dall'ID).
 - **Model Builder (`model_builder.py`)**: Istanzia variabili e vincoli CP-SAT (approccio interval-based con `AddCumulative`).
 - **Objective Builder (`objective_builder.py`)**: Inietta pesi SSOT. Integra super-malus esponenziali e gap quadratici.
 - **Solver Engine (`solver_engine.py`)**: Esecuzione single-thread multijob (safe) monitorato via callback per timeout/early-stop.
+- **Validation & Diagnostics (`validator.py`, `debug_reporter.py`)**: `manual_plan_validator.py` valida piani forzati (Draft); `trasferta_validator.py` verifica capienza logistica; `debug_reporter` isola infeasibility.
 - **Extractor (`schedule_extractor.py`)**: Estrazione flat schedule e calcolo progressi (propagazione H_max).
+- **Ricalcolo Sincrono (`main.py` `/recompute`)**: Modulo rapido per rigenerare KPI e layout visuale da schedule esistente a seguito di mutazioni manuali (Draft Mode), evitando l'esecuzione del solver CP-SAT completo.
 
 ## 2. Funzione Obiettivo e SSOT (`models.py`)
 Pesi definiti e validati rigorosamente da `SOLVER_SETTINGS_REGISTRY` (SSOT).
@@ -24,11 +26,14 @@ Pesi definiti e validati rigorosamente da `SOLVER_SETTINGS_REGISTRY` (SSOT).
 
 ## 4. Ownership KPI & Layout
 - **Backend (SSOT)**:
-  - `calculate_kpis_python`: Unico owner del calcolo metriche (ore pianificate/teoriche, saturazione % M1/M2, progressi %). Funge da Sanity Check bloccante pre-done.
+  - `calculate_kpis_python`: Unico owner del calcolo metriche (ore pianificate/teoriche, saturazione % M1/M2, progressi %). Funge da Sanity Check bloccante sia per `/optimize` che per `/recompute`.
   - `calculate_gantt_grid_python`: Generazione adiacenze e layout tabellare (incluse chiusure/weekend) per frontend.
-- **Client Flutter (Passivo)**: 
-  - `KpiEngine` parsa esclusivamente JSON. `GanttLayoutEngine` esegue solo mapping visuale. Divieto assoluto di logica matematica sul client. Nessun drag&drop (read-only).
+- **Client Flutter (Passivo & Renderizzatore)**: 
+  - `KpiEngine` parsa esclusivamente JSON.
+  - `GanttLayoutEngine` esegue solo mapping visuale verso i ViewModels.
+  - `GanttCanvasChart`: Renderizza la griglia in alta efficienza su Canvas virtualizzato. Divieto di Drag & Drop libero; modifiche permesse solo tramite transazioni point-and-click controllate in **Draft Mode** (N-a-M swap atomico).
 
 ## 5. Legacy & Fuori Scope
 - **Rimossi**: Logica step-based (`step_comp`, `step_on_day`) sostituita da `OptionalIntervalVar`. Eliminato `layout_solver.py`.
 - **Stand-by**: Allocazione post-solve stand-by valutata come opzione futura non in core model.
+

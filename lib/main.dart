@@ -6,6 +6,7 @@ import 'state/app_config_state.dart';
 import 'state/data_state.dart';
 import 'state/solver_state.dart';
 import 'state/layout_state.dart';
+import 'state/drafting_state.dart';
 import 'state/scenario_state.dart';
 import 'services/api_service.dart';
 import 'services/settings_service.dart';
@@ -61,13 +62,13 @@ void main() {
         apiService: apiService,
       );
       final layoutState = LayoutState();
+      final draftingState = DraftingState();
 
       final eventManager = AppEventManager(
         config: configState,
         data: dataState,
         solver: solverState,
         layout: layoutState,
-        scenario: scenarioState,
       );
       eventManager.initialize();
 
@@ -84,6 +85,7 @@ void main() {
               ChangeNotifierProvider.value(value: dataState),
               ChangeNotifierProvider.value(value: solverState),
               ChangeNotifierProvider.value(value: layoutState),
+              ChangeNotifierProvider.value(value: draftingState),
               Provider.value(value: eventManager),
             ],
             child: const AcPlannerApp(),

@@ -7,27 +7,22 @@ import '../state/app_config_state.dart';
 import '../state/data_state.dart';
 import '../state/solver_state.dart';
 import '../state/layout_state.dart';
-import '../state/scenario_state.dart';
 
 class AppEventManager {
   final AppConfigState config;
   final DataState data;
   final SolverState solver;
   final LayoutState layout;
-  final ScenarioState scenario;
 
   StreamSubscription? _configSub;
   StreamSubscription? _dataSub;
   StreamSubscription? _solverSub;
-  StreamSubscription? _optStartSub;
-  StreamSubscription? _scenarioSub;
 
   AppEventManager({
     required this.config,
     required this.data,
     required this.solver,
     required this.layout,
-    required this.scenario,
   });
 
   /// Centralized state synchronization handler.
@@ -81,27 +76,11 @@ class AppEventManager {
       );
       _syncState(updatedSolver: event.solver);
     });
-
-    _optStartSub = AppEventBus().on<OptimizationStartedEvent>().listen((event) {
-      AppLogger.trace(
-        'EVENT',
-        'OptimizationStartedEvent intercettato - Solver in esecuzione. Disabilitazione temporanea input...',
-      );
-    });
-
-    _scenarioSub = AppEventBus().on<ScenarioUpdatedEvent>().listen((event) {
-      AppLogger.trace(
-        'EVENT',
-        'ScenarioUpdatedEvent intercettato - Scenario caricato o resettato.',
-      );
-    });
   }
 
   void dispose() {
     _configSub?.cancel();
     _dataSub?.cancel();
     _solverSub?.cancel();
-    _optStartSub?.cancel();
-    _scenarioSub?.cancel();
   }
 }

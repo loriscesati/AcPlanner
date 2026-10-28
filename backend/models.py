@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, validator, AliasChoices, model_validator
+from pydantic import BaseModel, Field, field_validator, AliasChoices, model_validator, ConfigDict
 from typing import List, Optional, NamedTuple, Any, Dict
 import datetime
 import logging
@@ -242,8 +242,7 @@ class SolverSettingsMetadata(BaseModel):
     deprecated: bool = False
     visible_in_ui: bool = True
 
-    class Config:
-        allow_population_by_field_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class GlobalSettings(BaseModel):
@@ -363,9 +362,10 @@ class TaskInput(BaseModel):
     
     # Variabili Locali e Alias con compatibilità Frontend
     Local_Priority_Boost: Optional[float] = Field(default=None, validation_alias=AliasChoices('Local_Priority_Boost', 'Priorita'))
-    IsFixed: bool = Field(default=False, validation_alias=AliasChoices('IsFixed', 'PreemptionLock', 'preemptionLock', 'preemption_lock', 'Preemption_Lock'))
+    IsFixed: bool = Field(default=False, validation_alias=AliasChoices('IsFixed', 'isFixed', 'is_fixed', 'PreemptionLock', 'preemptionLock', 'preemption_lock', 'Preemption_Lock'))
+    isManualModification: bool = Field(default=False, validation_alias=AliasChoices('isManualModification', 'is_manual_modification', 'IsManualModification'))
     N_max_local_j: Optional[int] = None
-    StartDate_User_j: Optional[str] = Field(default=None, validation_alias=AliasChoices('StartDate_User_j', 'StartDateUserj'))
+    StartDate_User_j: Optional[str] = Field(default=None, validation_alias=AliasChoices('StartDate_User_j', 'StartDateUserj', 'startDateUserJ', 'startDate_user_j'))
     Deadline_j: Optional[str] = None
     ID_Commessa: Optional[str] = None
     ID_Lavorazione: Optional[str] = None
@@ -378,8 +378,7 @@ class TaskInput(BaseModel):
     Is_Standby: bool = Field(default=False, alias="IsStandby")
     venditore: Optional[str] = None
 
-    class Config:
-        allow_population_by_field_name = True
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
 
 
@@ -459,7 +458,7 @@ class OptimizationRequest(BaseModel):
     capacity_modifiers: List[CapacityModifier] = []
     start_date: str
 
-    @validator('start_date')
+    @field_validator('start_date')
     def validate_start_date_format(cls, v):
         import re
         if not re.match(r'^\d{4}$', v):

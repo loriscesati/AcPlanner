@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/app_logger.dart';
 import '../shared/app_notification.dart';
+import '../shared/app_standard_button.dart';
 import 'package:provider/provider.dart';
 import 'dart:math' as math;
 import '../../core/keys.dart';
@@ -8,14 +9,13 @@ import '../../state/solver_state.dart';
 import '../../state/data_state.dart';
 import '../../state/app_config_state.dart';
 import '../../state/layout_state.dart';
+import '../../state/drafting_state.dart';
 import 'gantt_layout_engine.dart';
 import '../dialogs/resource_management_dialog.dart';
 import 'gantt_zoom_controls.dart';
 import 'gantt_canvas_chart.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import '../../core/date_utils.dart';
-import 'package:collection/collection.dart';
 
 import '../../models/planner_models.dart';
 
@@ -110,34 +110,6 @@ class _GanttChartState extends State<GanttChart> {
     });
   }
 
-  /// Returns true if [a] and [b] have the same vector.
-  bool _areVectorsCompatible(List<int> a, List<int> b) {
-    return const ListEquality<int>().equals(a, b);
-  }
-
-  /// Computes the set of task IDs whose workforce vector is compatible with [source].
-  Set<String> _computeCompatibleIds(
-    TaskModel source,
-    List<TaskModel> allTasks,
-    double hMax,
-    double overtimeLimit,
-  ) {
-    final sourceVector = source.calculateRequiredWorkforceVector(
-      hMax: hMax,
-      overtimeLimit: overtimeLimit,
-    );
-    return allTasks
-        .where((taskItem) {
-          if (taskItem.id == source.id) return false;
-          final taskVector = taskItem.calculateRequiredWorkforceVector(
-            hMax: hMax,
-            overtimeLimit: overtimeLimit,
-          );
-          return _areVectorsCompatible(taskVector, sourceVector);
-        })
-        .map((taskItem) => taskItem.id)
-        .toSet();
-  }
 
   /// Selects a single task cell and logs the action.
   void _selectCell(String taskId, DateTime date, int colIndex) {
@@ -249,105 +221,6 @@ class _GanttChartState extends State<GanttChart> {
     );
   }
 
-  /// Clears swap mode (and optionally also the cell selection).
-  void _cancelSwapMode() {
-    final solver = context.read<SolverState>();
-    if (solver.swapSource != null) {
-      solver.setSwapSource(null);
-      AppLogger.trace('GANTT', '[SWAP_MODE] Cancelled by user');
-    }
-  }
-
-  /// Gestisce il click in modalità swap.
-  ///
-  /// Restituisce `true` se la modalità swap era attiva e il click è stato gestito
-  /// (eseguendo lo swap o annullando la modalità), `false` altrimenti.
-  bool _handleSwapClick(GanttCellLayout? cell, {bool isCanvas = false}) {
-    final solver = context.read<SolverState>();
-    final currentSwapSource = solver.swapSource;
-    if (currentSwapSource == null) {
-      return false;
-    }
-
-    final bool isTaskCell =
-        cell != null && cell.type == GanttCellType.task && cell.taskId != null;
-
-    final targetTask = isTaskCell
-        ? context.read<DataState>().tasks.firstWhereOrNull(
-            (taskModel) => taskModel.id == cell.taskId,
-          )
-        : null;
-
-    final String action;
-    final config = context.read<AppConfigState>();
-
-    if (targetTask != null) {
-      if (targetTask.id == currentSwapSource.id) {
-        action = 'cancel_same';
-      } else {
-        final sourceVec = currentSwapSource.calculateRequiredWorkforceVector(
-          hMax: config.hMax,
-          overtimeLimit: config.overtimeLimit,
-        );
-        final targetVec = targetTask.calculateRequiredWorkforceVector(
-          hMax: config.hMax,
-          overtimeLimit: config.overtimeLimit,
-        );
-        final bool isTargetCompatible = _areVectorsCompatible(
-          sourceVec,
-          targetVec,
-        );
-        action = isTargetCompatible ? 'execute' : 'cancel_incompatible';
-      }
-    } else {
-      action = 'cancel_empty';
-    }
-
-    if (isCanvas) {
-      assert(() {
-        debugPrint(
-          '[GANTT_CANVAS_SWAP] source=${currentSwapSource.id} target=${targetTask?.id} action=$action',
-        );
-        return true;
-      }());
-    }
-
-    if (action == 'execute') {
-      if (solver.isSwapPending) return true;
-      final source = currentSwapSource;
-      final data = context.read<DataState>();
-      () async {
-        final swapped = await solver.executeSwap(targetTask!, config, data);
-        if (!mounted) return;
-        if (swapped) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              updateGanttView();
-            }
-          });
-          AppLogger.info(
-            'GANTT',
-            '[SWAP_DONE] source=${source.id} target=${targetTask.id}',
-          );
-          AppNotification.showSuccess(
-            context,
-            'Date scambiate: ${source.id.formattedTaskId} ↔ ${targetTask.id.formattedTaskId}',
-            duration: const Duration(seconds: 3),
-          );
-        } else {
-          AppNotification.showError(
-            context,
-            solver.lastError?.message ??
-                'Impossibile completare lo scambio date.',
-          );
-        }
-      }();
-    } else {
-      _cancelSwapMode();
-    }
-
-    return true;
-  }
 
   /// Gestisce il tap sinistro proveniente dal Gantt Canvas riusando la logica di selezione esistente.
   void _handleCanvasCellTap(int dayIndex, int slotIndex, bool isAltPressed) {
@@ -359,11 +232,6 @@ class _GanttChartState extends State<GanttChart> {
     if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) return;
     final dayLayout = _currentLayout.days[dayIndex];
     final cell = _getCellAt(dayLayout, slotIndex);
-
-    // 1. Intercetta Swap Mode prima della normale selezione
-    if (_handleSwapClick(cell, isCanvas: true)) {
-      return;
-    }
 
     final bool isTaskCell =
         cell != null && cell.type == GanttCellType.task && cell.taskId != null;
@@ -390,6 +258,7 @@ class _GanttChartState extends State<GanttChart> {
   /// Gestisce il doppio click proveniente dal Gantt Canvas riusando la logica di selezione del blocco del giorno
   /// e aprendo l'EndDrawer come nel ramo legacy.
   void _handleCanvasCellDoubleTap(int dayIndex, int slotIndex) {
+    if (context.read<DraftingState?>()?.isDraftMode == true) return;
     if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) return;
     final dayLayout = _currentLayout.days[dayIndex];
     final cell = _getCellAt(dayLayout, slotIndex);
@@ -766,16 +635,10 @@ class _GanttChartState extends State<GanttChart> {
         _canvasFocusTarget = null;
       }
     }
-    final swapSource = context.select<SolverState, TaskModel?>(
-      (solverState) => solverState.swapSource,
-    );
     final modifiers = context
         .select<DataState, Map<DateTime, DayCapacityModifiers>>(
           (dataState) => dataState.modifiers,
         );
-    final allTasks = context.select<DataState, List<TaskModel>>(
-      (dataState) => dataState.tasks,
-    );
     final config = context.watch<AppConfigState>();
     final calendarViewMode = context.select<LayoutState, GanttCalendarViewMode>(
       (layoutState) => layoutState.calendarViewMode,
@@ -783,14 +646,6 @@ class _GanttChartState extends State<GanttChart> {
     final schedule = context.select<SolverState, List<ScheduleEntry>?>(
       (solverState) => solverState.schedule,
     );
-    final swapCompatibleIds = swapSource != null
-        ? _computeCompatibleIds(
-            swapSource,
-            allTasks,
-            config.hMax,
-            config.overtimeLimit,
-          )
-        : null;
     final lockedTaskIds = context.select<DataState, Set<String>>(
       (dataState) => dataState.lockedTaskIds,
     );
@@ -915,82 +770,232 @@ class _GanttChartState extends State<GanttChart> {
         return Focus(
           focusNode: _focusNode,
           autofocus: true,
-          onKeyEvent: (node, event) {
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.escape) {
-              final currentSwapSource = context.read<SolverState>().swapSource;
-              if (currentSwapSource != null) {
-                assert(() {
-                  debugPrint(
-                    '[GANTT_CANVAS_ESCAPE] swap_cancelled=true source=${currentSwapSource.id}',
-                  );
-                  return true;
-                }());
-                _cancelSwapMode();
-                return KeyEventResult.handled;
-              }
-            }
-            return KeyEventResult.ignored;
-          },
-          child: GestureDetector(
-            // Tap fuori: annulla swap mode se attiva
-            onTap: () {
-              if (context.read<SolverState>().swapSource != null) {
-                _cancelSwapMode();
-              }
-            },
-            child: Column(
-              children: [
-                Expanded(
-                  child: Stack(
-                    alignment: Alignment.topLeft,
-                    children: [
-                      Positioned.fill(
-                        child: GanttCanvasChart(
-                          dayCount: _currentLayout.days.length,
-                          slotCount: _currentLayout.totalCols,
-                          technicianColumnWidth: colWidth,
-                          monthSeparatorRows: monthSeparatorRows,
-                          colorScheme: Theme.of(context).colorScheme,
-                          nonWorkingDays: nonWorkingDays,
-                          dateRows: dateRows,
-                          layout: _currentLayout,
-                          selectedTaskId: selectedTaskId,
-                          selectedCells: _selectedCells,
-                          swapSourceTaskId: swapSource?.id,
-                          swapCompatibleIds: swapCompatibleIds,
-                          lockedTaskIds: lockedTaskIds,
-                          focusTarget: _canvasFocusTarget,
-                          onCanvasCellTap: _handleCanvasCellTap,
-                          onCanvasCellDoubleTap: _handleCanvasCellDoubleTap,
-                          onCanvasCellSecondaryTap:
-                              _handleCanvasCellSecondaryTap,
-                          onCanvasHover: _handleCanvasHover,
-                          onDateDoubleTap: _handleCanvasDateDoubleTap,
-                          onDateHover: _handleCanvasDateHover,
-                        ),
+          child: Column(
+            children: [
+              _buildGanttControlsBar(context),
+              Expanded(
+                child: Stack(
+                  alignment: Alignment.topLeft,
+                  children: [
+                    Positioned.fill(
+                      child: GanttCanvasChart(
+                        dayCount: _currentLayout.days.length,
+                        slotCount: _currentLayout.totalCols,
+                        technicianColumnWidth: colWidth,
+                        monthSeparatorRows: monthSeparatorRows,
+                        colorScheme: Theme.of(context).colorScheme,
+                        nonWorkingDays: nonWorkingDays,
+                        dateRows: dateRows,
+                        layout: _currentLayout,
+                        selectedTaskId: selectedTaskId,
+                        selectedCells: _selectedCells,
+                        lockedTaskIds: lockedTaskIds,
+                        focusTarget: _canvasFocusTarget,
+                        onCanvasCellTap: _handleCanvasCellTap,
+                        onCanvasCellDoubleTap: _handleCanvasCellDoubleTap,
+                        onCanvasCellSecondaryTap:
+                            _handleCanvasCellSecondaryTap,
+                        onCanvasHover: _handleCanvasHover,
+                        onDateDoubleTap: _handleCanvasDateDoubleTap,
+                        onDateHover: _handleCanvasDateHover,
                       ),
+                    ),
 
-                      // Zoom Controller
-                      Positioned(
-                        bottom: 20,
-                        right: 20,
-                        child: GanttZoomControls(
-                          visibleColumns: _visibleColumns,
-                          totalCols: _currentLayout.totalCols,
-                          onZoomIn: _handleZoomIn,
-                          onZoomOut: _handleZoomOut,
-                        ),
+                    // Zoom Controller
+                    Positioned(
+                      bottom: 20,
+                      right: 20,
+                      child: GanttZoomControls(
+                        visibleColumns: _visibleColumns,
+                        totalCols: _currentLayout.totalCols,
+                        onZoomIn: _handleZoomIn,
+                        onZoomOut: _handleZoomOut,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                if (hasUnplanned) _buildWipPanel(context, unplannedTasks),
-              ],
-            ),
+              ),
+              if (hasUnplanned) _buildWipPanel(context, unplannedTasks),
+            ],
           ),
         );
       },
+    );
+  }
+
+  Widget _buildGanttControlsBar(BuildContext context) {
+    final draftingState = context.watch<DraftingState?>();
+    if (draftingState == null) return const SizedBox.shrink();
+
+    final isDraft = draftingState.isDraftMode;
+    final isSwapReady = draftingState.isSwapReady;
+    final sourceSelection = draftingState.sourceSelection;
+    final pendingOverrides = draftingState.pendingOverrides;
+    final theme = Theme.of(context);
+
+    if (isDraft) {
+      final String bannerText;
+      if (sourceSelection == null) {
+        bannerText =
+            'Passo 1: Seleziona il cantiere o i giorni da spostare (Sorgente)';
+      } else if (!isSwapReady) {
+        bannerText =
+            'Passo 2: Seleziona destinazione (Assegnati ${draftingState.targetDaysCount} su ${sourceSelection.selectedDays.length} gg)';
+      } else {
+        bannerText = 'Passo 3: Pronto per lo scambio. Premi INVIO.';
+      }
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.primary,
+          border: Border(
+            bottom: BorderSide(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isSwapReady
+                  ? Icons.swap_horiz
+                  : (sourceSelection != null
+                      ? Icons.arrow_forward
+                      : Icons.touch_app),
+              size: 20,
+              color: theme.colorScheme.onPrimary,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                bannerText,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onPrimary,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 12),
+            AppStandardButton(
+              label: 'Annulla (ESC)',
+              icon: Icons.close,
+              variant: AppButtonVariant.outlined,
+              isCompact: true,
+              onPressed: () {
+                draftingState.cancelSelection();
+              },
+            ),
+            const SizedBox(width: 8),
+            AppStandardButton(
+              label: 'Conferma Scambio (INVIO)',
+              icon: Icons.check,
+              variant: AppButtonVariant.success,
+              isCompact: true,
+              onPressed:
+                  isSwapReady ? () => draftingState.confirmSwap(context) : null,
+            ),
+            if (pendingOverrides.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              IconButton(
+                icon: Icon(
+                  Icons.undo,
+                  size: 20,
+                  color: theme.colorScheme.onPrimary,
+                ),
+                tooltip: 'Annulla Tutte',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  draftingState.clearOverrides();
+                },
+              ),
+              const SizedBox(width: 4),
+              AppStandardButton(
+                label: 'Applica Modifiche (${pendingOverrides.length})',
+                icon: Icons.check,
+                variant: AppButtonVariant.secondary,
+                isCompact: true,
+                onPressed: () {
+                  final overrides = draftingState.pendingOverrides;
+                  context.read<DataState>().applyDraftOverrides(overrides);
+                  draftingState.setDraftMode(false);
+                  context.read<SolverState>().optimize(
+                    config: context.read<AppConfigState>(),
+                    dataState: context.read<DataState>(),
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(
+          bottom: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.calendar_month,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'Pianificazione Gantt',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+          const Spacer(),
+          if (pendingOverrides.isNotEmpty) ...[
+            IconButton(
+              icon: const Icon(Icons.undo, size: 20),
+              tooltip: 'Annulla Tutte',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                draftingState.clearOverrides();
+              },
+            ),
+            const SizedBox(width: 8),
+            AppStandardButton(
+              label: 'Applica Modifiche (${pendingOverrides.length})',
+              icon: Icons.check,
+              variant: AppButtonVariant.primary,
+              isCompact: true,
+              onPressed: () {
+                final overrides = draftingState.pendingOverrides;
+                context.read<DataState>().applyDraftOverrides(overrides);
+                draftingState.setDraftMode(false);
+                context.read<SolverState>().optimize(
+                  config: context.read<AppConfigState>(),
+                  dataState: context.read<DataState>(),
+                );
+              },
+            ),
+            const SizedBox(width: 8),
+          ],
+          AppStandardButton(
+            label: 'Modifica Bozza',
+            icon: Icons.edit_outlined,
+            variant: AppButtonVariant.outlined,
+            isCompact: true,
+            onPressed: () {
+              context.read<DraftingState>().toggleDraftMode();
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -1240,18 +1245,7 @@ class _GanttChartState extends State<GanttChart> {
             task.isFixed ? "Rendi data flessibile" : "Fissa a questa data",
           ),
         ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          onTap: () {
-            // Attiva swap mode: questo task diventa la source
-            context.read<SolverState>().setSwapSource(task);
-            _focusNode.requestFocus();
-          },
-          child: const LabelIcon(
-            Icons.swap_horiz_rounded,
-            "Scambia date con...",
-          ),
-        ),
+
       ],
     );
   }
@@ -1595,11 +1589,7 @@ class _WipTaskCardState extends State<_WipTaskCard> {
           borderRadius: BorderRadius.circular(12),
           child: Material(
             color: Colors.transparent,
-            child: GestureDetector(
-              onSecondaryTapDown: (details) {
-                _showWipContextMenu(context, details.globalPosition);
-              },
-              child: InkWell(
+            child: InkWell(
                 onTap: widget.onTap,
                 child: Stack(
                   children: [
@@ -1709,103 +1699,10 @@ class _WipTaskCardState extends State<_WipTaskCard> {
             ),
           ),
         ),
-      ),
     );
   }
 
-  bool _areVectorsCompatible(List<int> a, List<int> b) {
-    return const ListEquality<int>().equals(a, b);
-  }
 
-  void _showWipContextMenu(BuildContext context, Offset position) {
-    final solver = context.read<SolverState>();
-    final config = context.read<AppConfigState>();
-    final task = widget.task;
-    final swapSource = solver.swapSource;
-    final bool isSwapActive = swapSource != null;
-
-    bool isCompatible = false;
-    if (isSwapActive) {
-      final sourceVector = swapSource.calculateRequiredWorkforceVector(
-        hMax: config.hMax,
-        overtimeLimit: config.overtimeLimit,
-      );
-      final targetVector = task.calculateRequiredWorkforceVector(
-        hMax: config.hMax,
-        overtimeLimit: config.overtimeLimit,
-      );
-      isCompatible =
-          _areVectorsCompatible(sourceVector, targetVector) &&
-          swapSource.id != task.id;
-    }
-
-    showMenu(
-      context: context,
-      position: RelativeRect.fromLTRB(
-        position.dx,
-        position.dy,
-        position.dx,
-        position.dy,
-      ),
-      items: <PopupMenuEntry<dynamic>>[
-        if (isSwapActive) ...[
-          PopupMenuItem(
-            enabled: isCompatible && !solver.isSwapPending,
-            onTap: () async {
-              if (isCompatible && !solver.isSwapPending) {
-                final source = swapSource;
-                final data = context.read<DataState>();
-                final swapped = await solver.executeSwap(task, config, data);
-                if (!context.mounted) return;
-                if (swapped) {
-                  AppLogger.info(
-                    'GANTT',
-                    '[SWAP_DONE_WIP] source=${source.id} target=${task.id}',
-                  );
-                  AppNotification.showSuccess(
-                    context,
-                    'Date scambiate: ${source.id.formattedTaskId} ↔ ${task.id.formattedTaskId}',
-                    duration: const Duration(seconds: 3),
-                  );
-                } else {
-                  AppNotification.showError(
-                    context,
-                    solver.lastError?.message ??
-                        'Impossibile completare lo scambio date.',
-                  );
-                }
-              }
-            },
-            child: LabelIcon(
-              Icons.swap_horiz_rounded,
-              isCompatible
-                  ? "Completa scambio con ${swapSource.id.formattedTaskId}"
-                  : "Non compatibile con ${swapSource.id.formattedTaskId}",
-            ),
-          ),
-          PopupMenuItem(
-            onTap: () {
-              solver.setSwapSource(null);
-            },
-            child: const LabelIcon(
-              Icons.close_rounded,
-              "Annulla modalità scambio",
-            ),
-          ),
-          const PopupMenuDivider(),
-        ],
-        PopupMenuItem(
-          onTap: () {
-            solver.setSwapSource(task);
-          },
-          child: const LabelIcon(
-            Icons.swap_horiz_rounded,
-            "Scambia date con...",
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 class LabelIcon extends StatelessWidget {

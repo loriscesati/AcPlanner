@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../models/planner_models.dart';
+import '../../state/drafting_state.dart';
 import 'gantt_canvas_constants.dart';
 import 'gantt_canvas_date_sidebar.dart';
 import 'gantt_canvas_geometry.dart';
@@ -46,12 +48,6 @@ class GanttCanvasChart extends StatefulWidget {
   /// Set delle celle attualmente selezionate (singole o a blocco).
   final Set<GanttCellSelected> selectedCells;
 
-  /// ID del task sorgente per lo swap (null se swap mode inattivo).
-  final String? swapSourceTaskId;
-
-  /// Set degli ID di task compatibili per lo swap con la sorgente selezionata.
-  final Set<String>? swapCompatibleIds;
-
   /// Set degli ID di task con data fissa o preemption lock.
   final Set<String> lockedTaskIds;
 
@@ -79,6 +75,12 @@ class GanttCanvasChart extends StatefulWidget {
   /// Callback opzionale invocata quando il cursore entra o esce da una riga data della sidebar.
   final void Function(int? dayIndex, Offset globalPosition)? onDateHover;
 
+  /// Override esplicito opzionale per la modalità draft (se null, viene letto da [DraftingState]).
+  final bool? isDraftMode;
+
+  /// Istanza opzionale di [DraftingState] (se null, viene cercata nel BuildContext).
+  final DraftingState? draftingState;
+
   const GanttCanvasChart({
     super.key,
     required this.dayCount,
@@ -91,8 +93,6 @@ class GanttCanvasChart extends StatefulWidget {
     this.layout,
     this.selectedTaskId,
     this.selectedCells = const {},
-    this.swapSourceTaskId,
-    this.swapCompatibleIds,
     this.lockedTaskIds = const {},
     this.focusTarget,
     this.onCanvasCellTap,
@@ -101,6 +101,8 @@ class GanttCanvasChart extends StatefulWidget {
     this.onCanvasHover,
     this.onDateDoubleTap,
     this.onDateHover,
+    this.isDraftMode,
+    this.draftingState,
   });
 
   @override
@@ -117,6 +119,7 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
   GanttCanvasFocusTarget? _lastAppliedFocusTarget;
   GanttCanvasFocusTarget? _highlightTarget;
   Timer? _highlightTimer;
+  final FocusNode _focusNode = FocusNode();
 
   @override
   void didUpdateWidget(GanttCanvasChart oldWidget) {
@@ -133,6 +136,7 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
 
   @override
   void dispose() {
+    _focusNode.dispose();
     _highlightTimer?.cancel();
     _highlightTimer = null;
     super.dispose();
@@ -143,6 +147,7 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
 
   /// Restituisce l'offset world Y corrente.
   double get worldOffsetY => _worldOffsetY;
+
 
   /// Restituisce la matrice di trasformazione camera world -> screen corrente.
   Matrix4 get camera =>
@@ -158,6 +163,20 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
     _handleExit();
   }
 
+  void _handlePanUpdate(
+    DragUpdateDetails details,
+    GanttCanvasGeometry geometry,
+    Size viewportSize,
+  ) {
+    _updateWorldOffset(
+      deltaX: -details.delta.dx,
+      deltaY: -details.delta.dy,
+      geometry: geometry,
+      viewportSize: viewportSize,
+      source: 'drag',
+    );
+  }
+
   void _handlePanEnd(DragEndDetails details) {
     _isDragging = false;
   }
@@ -165,6 +184,8 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
   void _handlePanCancel() {
     _isDragging = false;
   }
+
+
 
   int? _hoveredDayIndex;
   int? _hoveredSlotIndex;
@@ -358,9 +379,123 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
   }
 
   void _handleTapUp(Offset localPosition, double bodyLeft, double bodyTop) {
+    _focusNode.requestFocus();
     if (_isDragging) return;
     final hit = _hitTestCell(localPosition, bodyLeft, bodyTop);
     if (hit == null) return;
+
+    final draftingState =
+        widget.draftingState ?? context.read<DraftingState?>();
+    final bool isDraftMode =
+        widget.isDraftMode ?? draftingState?.isDraftMode ?? false;
+
+    if (isDraftMode && draftingState != null) {
+      if (widget.layout != null &&
+          hit.dayIndex >= 0 &&
+          hit.dayIndex < widget.layout!.days.length) {
+        final dayLayout = widget.layout!.days[hit.dayIndex];
+        GanttCellLayout? clickedCell;
+        for (final c in dayLayout.cells) {
+          if (c.colIndex == hit.slotIndex) {
+            clickedCell = c;
+            break;
+          }
+        }
+
+        if (clickedCell != null &&
+            clickedCell.type == GanttCellType.task &&
+            clickedCell.taskId != null) {
+          final taskId = clickedCell.taskId!;
+          final keysPressed = HardwareKeyboard.instance.logicalKeysPressed;
+          final bool isShiftPressed =
+              keysPressed.contains(LogicalKeyboardKey.shiftLeft) ||
+              keysPressed.contains(LogicalKeyboardKey.shiftRight);
+          final bool isMultiSelect =
+              keysPressed.contains(LogicalKeyboardKey.controlLeft) ||
+              keysPressed.contains(LogicalKeyboardKey.controlRight) ||
+              keysPressed.contains(LogicalKeyboardKey.metaLeft) ||
+              keysPressed.contains(LogicalKeyboardKey.metaRight);
+
+          if (isShiftPressed &&
+              draftingState.sourceSelection != null &&
+              draftingState.sourceSelection!.taskId == taskId) {
+            final existingDates = draftingState.sourceSelection!.selectedDays;
+            final minExisting = existingDates.reduce(
+              (a, b) => a.isBefore(b) ? a : b,
+            );
+            final maxExisting = existingDates.reduce(
+              (a, b) => a.isAfter(b) ? a : b,
+            );
+            final fromDate = minExisting.isBefore(dayLayout.date)
+                ? minExisting
+                : dayLayout.date;
+            final toDate = maxExisting.isAfter(dayLayout.date)
+                ? maxExisting
+                : dayLayout.date;
+            draftingState.addSourceDaysRange(taskId, fromDate, toDate);
+          } else if (isMultiSelect) {
+            if (draftingState.sourceSelection == null ||
+                taskId == draftingState.sourceSelection!.taskId) {
+              draftingState.toggleSourceDay(taskId, dayLayout.date);
+            } else {
+              draftingState.toggleTargetDay(
+                taskId,
+                dayLayout.date,
+                draftingState.sourceSelection!.selectedDays.length,
+              );
+            }
+          } else {
+            // Click semplice: costruisci newSelection con TUTTE le date del task cliccato
+            final Set<DateTime> allDays = <DateTime>{};
+            for (final d in widget.layout!.days) {
+              for (final c in d.cells) {
+                if (c.type == GanttCellType.task && c.taskId == taskId) {
+                  allDays.add(d.date);
+                  break;
+                }
+              }
+            }
+            if (allDays.isEmpty) {
+              allDays.add(dayLayout.date);
+            }
+
+            final newSelection = DraftSelection(
+              taskId: taskId,
+              selectedDays: allDays,
+            );
+
+            if (draftingState.sourceSelection == null ||
+                taskId == draftingState.sourceSelection!.taskId) {
+              draftingState.selectSource(newSelection);
+            } else {
+              final int allowedDays =
+                  draftingState.sourceSelection!.selectedDays.length;
+              final int existingDaysForTask = draftingState.targetSelections
+                  .where((s) => s.taskId == taskId)
+                  .fold(0, (sum, s) => sum + s.selectedDays.length);
+              final int newTotal =
+                  (draftingState.targetDaysCount - existingDaysForTask) +
+                  newSelection.selectedDays.length;
+
+              if (newTotal <= allowedDays) {
+                draftingState.setTarget(newSelection);
+              } else {
+                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                  const SnackBar(
+                    content: Text('Troppi giorni selezionati'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+            }
+          }
+        } else {
+          draftingState.cancelSelection();
+        }
+      } else {
+        draftingState.cancelSelection();
+      }
+    }
 
     // Rileva stato tasto Alt (sinistro o destro)
     final bool isAltPressed =
@@ -380,6 +515,11 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
     double bodyTop,
   ) {
     if (_isDragging) return;
+
+    final draftingState =
+        widget.draftingState ?? context.read<DraftingState?>();
+    final bool isDraftMode =
+        widget.isDraftMode ?? draftingState?.isDraftMode ?? false;
 
     final geometry = GanttCanvasGeometry(
       dayCount: widget.dayCount,
@@ -404,7 +544,9 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
       return;
     }
 
-    // 3. Body: delega al doppio click su cella del corpo
+    // 3. Body: in draft mode sopprimi l'apertura del popup dettagli cantiere
+    if (isDraftMode) return;
+
     final hit = _hitTestCell(localPosition, bodyLeft, bodyTop);
     if (hit == null) return;
 
@@ -425,20 +567,6 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
       hit.dayIndex,
       hit.slotIndex,
       globalPosition,
-    );
-  }
-
-  void _handlePanUpdate(
-    DragUpdateDetails details,
-    GanttCanvasGeometry geometry,
-    Size viewportSize,
-  ) {
-    _updateWorldOffset(
-      deltaX: -details.delta.dx,
-      deltaY: -details.delta.dy,
-      geometry: geometry,
-      viewportSize: viewportSize,
-      source: 'drag',
     );
   }
 
@@ -522,9 +650,32 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final Size totalSize = constraints.biggest;
+    final draftingState =
+        widget.draftingState ?? context.watch<DraftingState?>();
+
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.escape) {
+            if (draftingState != null) {
+              draftingState.cancelSelection();
+              return KeyEventResult.handled;
+            }
+          } else if (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            if (draftingState != null && draftingState.isSwapReady) {
+              draftingState.confirmSwap(context);
+              return KeyEventResult.handled;
+            }
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final Size totalSize = constraints.biggest;
 
         final geometry = GanttCanvasGeometry(
           dayCount: widget.dayCount,
@@ -668,6 +819,12 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
           nonWorkingDays: widget.nonWorkingDays,
         );
 
+        final draftingState =
+            widget.draftingState ?? context.watch<DraftingState?>();
+        final sourceSelection = draftingState?.sourceSelection;
+        final targetSelections = draftingState?.targetSelections ?? const [];
+        final pendingOverrides = draftingState?.pendingOverrides ?? const [];
+
         final tasksPainter = widget.layout != null
             ? GanttTasksPainter(
                 layout: widget.layout!,
@@ -676,9 +833,10 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
                 selectedTaskId: widget.selectedTaskId,
                 selectedCells: widget.selectedCells,
                 colorScheme: widget.colorScheme,
-                swapSourceTaskId: widget.swapSourceTaskId,
-                swapCompatibleIds: widget.swapCompatibleIds,
                 lockedTaskIds: widget.lockedTaskIds,
+                sourceSelection: sourceSelection,
+                targetSelections: targetSelections,
+                pendingOverrides: pendingOverrides,
               )
             : null;
 
@@ -700,10 +858,9 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
               )
             : null;
 
-        final cameraPainter = _GanttCanvasCameraPainter(
+        final backgroundPainter = _GanttCanvasCameraPainter(
           gridPainter: gridPainter,
           specialCellsPainter: specialCellsPainter,
-          tasksPainter: tasksPainter,
           errorCellsPainter: errorCellsPainter,
           highlightTarget: _highlightTarget,
           geometry: geometry,
@@ -711,6 +868,13 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
           clipRect: visibleRange.worldRect,
           camera: camera,
         );
+
+        final tasksCameraPainter = _GanttCanvasTasksCameraPainter(
+          tasksPainter: tasksPainter,
+          clipRect: visibleRange.worldRect,
+          camera: camera,
+        );
+
 
         if (!hasChrome) {
           return Listener(
@@ -743,8 +907,31 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
                   bodyLeft,
                   bodyTop,
                 ),
-                child: RepaintBoundary(
-                  child: CustomPaint(size: totalSize, painter: cameraPainter),
+                child: SizedBox(
+                  width: totalSize.width,
+                  height: totalSize.height,
+                  child: Stack(
+                    children: [
+                      // Layer 1 (Bottom): Background statico
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            size: totalSize,
+                            painter: backgroundPainter,
+                          ),
+                        ),
+                      ),
+                      // Layer 2 (Middle): Task dinamici
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            size: totalSize,
+                            painter: tasksCameraPainter,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -796,17 +983,33 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
               ),
               child: Stack(
                 children: [
-                  // a) body grid + task, traslato da camera X/Y
+                  // a) body grid + task, traslato da camera X/Y (separato in layer distinti)
                   Positioned(
                     left: bodyLeft,
                     top: bodyTop,
                     right: 0,
                     bottom: 0,
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        size: bodyViewportSize,
-                        painter: cameraPainter,
-                      ),
+                    child: Stack(
+                      children: [
+                        // Layer 1 (Bottom): Background statico
+                        Positioned.fill(
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              size: bodyViewportSize,
+                              painter: backgroundPainter,
+                            ),
+                          ),
+                        ),
+                        // Layer 2 (Middle): Task dinamici
+                        Positioned.fill(
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              size: bodyViewportSize,
+                              painter: tasksCameraPainter,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   // b) sidebar date, applica solo verticalWorldOffset
@@ -867,8 +1070,9 @@ class GanttCanvasChartState extends State<GanttCanvasChart> {
           ),
         );
       },
-    );
-  }
+    ),
+  );
+}
 }
 
 /// Painter privato per il rendering Canvas delle celle speciali (ferie, assenze, demo, chiusura aziendale).
@@ -1166,14 +1370,13 @@ class _GanttCanvasErrorCellsPainter extends CustomPainter {
   }
 }
 
-/// Painter adapter che applica la trasformazione della camera e il clipping di viewport
-/// prima di delegare il disegno in sequenza a [GanttCanvasGridPainter],
-/// [_GanttCanvasSpecialCellsPainter], [GanttTasksPainter], [_GanttCanvasErrorCellsPainter]
-/// ed eventuale evidenza visiva temporanea del focus target.
+/// Painter adapter per il Layer 1 (Bottom: Background statico):
+/// applica la trasformazione della camera e il clipping di viewport prima di delegare
+/// il disegno a [GanttCanvasGridPainter], [_GanttCanvasSpecialCellsPainter],
+/// [_GanttCanvasErrorCellsPainter] ed eventuale highlightTarget.
 class _GanttCanvasCameraPainter extends CustomPainter {
   final GanttCanvasGridPainter gridPainter;
   final _GanttCanvasSpecialCellsPainter? specialCellsPainter;
-  final GanttTasksPainter? tasksPainter;
   final _GanttCanvasErrorCellsPainter? errorCellsPainter;
   final GanttCanvasFocusTarget? highlightTarget;
   final GanttCanvasGeometry geometry;
@@ -1184,7 +1387,6 @@ class _GanttCanvasCameraPainter extends CustomPainter {
   const _GanttCanvasCameraPainter({
     required this.gridPainter,
     this.specialCellsPainter,
-    this.tasksPainter,
     this.errorCellsPainter,
     this.highlightTarget,
     required this.geometry,
@@ -1200,7 +1402,6 @@ class _GanttCanvasCameraPainter extends CustomPainter {
     canvas.clipRect(clipRect);
     gridPainter.paint(canvas, size);
     specialCellsPainter?.paint(canvas, size);
-    tasksPainter?.paint(canvas, size);
     errorCellsPainter?.paint(canvas, size);
 
     if (highlightTarget != null &&
@@ -1240,20 +1441,13 @@ class _GanttCanvasCameraPainter extends CustomPainter {
     }
     if (specialCellsPainter == null &&
         oldDelegate.specialCellsPainter == null) {
-      // continua ai task
+      // no change
     } else if (specialCellsPainter == null ||
         oldDelegate.specialCellsPainter == null) {
       return true;
     } else if (specialCellsPainter!.shouldRepaint(
       oldDelegate.specialCellsPainter!,
     )) {
-      return true;
-    }
-    if (tasksPainter == null && oldDelegate.tasksPainter == null) {
-      // continua agli errori
-    } else if (tasksPainter == null || oldDelegate.tasksPainter == null) {
-      return true;
-    } else if (tasksPainter!.shouldRepaint(oldDelegate.tasksPainter!)) {
       return true;
     }
     if (errorCellsPainter == null && oldDelegate.errorCellsPainter == null) {
@@ -1265,3 +1459,43 @@ class _GanttCanvasCameraPainter extends CustomPainter {
     return errorCellsPainter!.shouldRepaint(oldDelegate.errorCellsPainter!);
   }
 }
+
+/// Painter adapter per il Layer 2 (Middle: Task dinamici):
+/// applica la trasformazione della camera e il clipping di viewport prima di delegare
+/// il disegno ESCLUSIVAMENTE a [GanttTasksPainter].
+class _GanttCanvasTasksCameraPainter extends CustomPainter {
+  final GanttTasksPainter? tasksPainter;
+  final Rect clipRect;
+  final Matrix4 camera;
+
+  const _GanttCanvasTasksCameraPainter({
+    this.tasksPainter,
+    required this.clipRect,
+    required this.camera,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (tasksPainter == null) return;
+    canvas.save();
+    canvas.transform(camera.storage);
+    canvas.clipRect(clipRect);
+    tasksPainter!.paint(canvas, size);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _GanttCanvasTasksCameraPainter oldDelegate) {
+    if (oldDelegate.camera != camera || oldDelegate.clipRect != clipRect) {
+      return true;
+    }
+    if (tasksPainter == null && oldDelegate.tasksPainter == null) {
+      return false;
+    }
+    if (tasksPainter == null || oldDelegate.tasksPainter == null) {
+      return true;
+    }
+    return tasksPainter!.shouldRepaint(oldDelegate.tasksPainter!);
+  }
+}
+

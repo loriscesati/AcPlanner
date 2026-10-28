@@ -36,8 +36,6 @@ class AppConfigState extends ChangeNotifier {
     _weightsConfig = SolverWeightsConfig.defaultConfig();
     _loadSettings();
     AppLogger.info('CONFIG', 'APP_CONFIG_SOLVER_V2_OK');
-    fetchSolverSettingsRegistry();
-    fetchSolverSettingsMetadata();
   }
 
   List<Map<String, dynamic>>? _cachedSolverMetadata;

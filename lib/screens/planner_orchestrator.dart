@@ -255,6 +255,8 @@ mixin PlannerOrchestratorMixin<T extends StatefulWidget> on State<T> {
 
       if (mounted) {
         await context.read<SolverState>().checkBackendHealth();
+        await context.read<AppConfigState>().fetchSolverSettingsRegistry();
+        await context.read<AppConfigState>().fetchSolverSettingsMetadata();
       }
     } catch (e) {
       if (mounted) {

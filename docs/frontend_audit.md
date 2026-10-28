@@ -6,20 +6,27 @@ Memoria tecnica ad alta densità per l'architettura frontend Flutter Desktop. Fi
 ---
 
 ## 2. Architettura State & Mediator (`lib/state/`)
-- **`DataState`**: Store reattivo dei cantieri (`tasks`) e modificatori giornalieri capacità (`modifiers`).
+- **`DataState`**: Store reattivo dei cantieri (`tasks`) e modificatori giornalieri capacità (`modifiers`). Supporta mutazioni atomiche di swap cantiere (`executeInteractiveSwap`).
 - **`AppConfigState`**: Verità della configurazione orizzonte temporale, turni e pesi SSOT.
 - **`SolverState`**: Orchestratore asincrono di ottimizzazione (`POST /optimize`), polling progressi (`GET /status/{job_id}`), gestione risultati e interrupt atomico (`POST /optimize/stop/{job_id}`).
 - **`LayoutState`**: Container dei ViewModels per la matrice visiva Gantt (`ganttLayout`) elaborata dal backend.
 - **`ScenarioState`**: Gestore persistenza JSON, load/save file system e autosave silente (`autosave_draft.json`).
+- **`DraftingState`**: Gestore del transient state per la modalità di mutazione (Draft Mode), isolato dal solver backend finché non viene eseguito il commit:
+  - Gestisce selezioni granulari (`DraftSelection`) e mutazioni N-a-M swap tra cantiere sorgente e target.
+  - Supporta selezione a intervallo (Shift-click) e multiselect a singolo giorno.
+  - Al commit (`confirmSwap`), delega la mutazione atomica a `DataState` e rilancia l'ottimizzazione o la re-computation preservando la coerenza SSOT.
 - **Mediator (`AppEventManager`)**: Disaccoppia dipendenze incrociate tra `State` usando eventi discreti (es. `AppConfigUpdatedEvent`) rimpiazzando costosi `ProxyProvider`.
 
 ---
 
 ## 3. Layer dei Servizi (`lib/services/`)
-- **`ApiService`**: HTTP Client per RPC locali Python. Gatekeeper per la validazione di schema (`validateIncomingPayload`) e binding della route di `stop`.
+- **`ApiService`**: HTTP Client per RPC locali Python. Gatekeeper per la validazione di schema (`validateIncomingPayload`), binding della route di `stop` e ricalcolo sincrono (`POST /recompute`).
+- **`JobPollingService`**: Gestore del polling asincrono su `/status/{job_id}` con interrupt atomico.
+- **`TaskValidationService`**: Validatore client-side ex-ante per coerenza date e vincoli prima del dispatch al solver.
 - **`BackendManager`**: Controllo ciclo di vita processo nativo `ac_backend.exe`.
 - **`KpiEngine`**: Parser puro e passivo (`KpiResult.fromMap`). Divieto architetturale di contenere logica matematica di calcolo.
 - **`ExcelParserService`**: Modulo d'ingestione strutturale per Excel/CSV/ODS verso dominio `TaskModel`.
+- **`ScenarioService` & `SettingsService`**: I/O su filesystem per scenari completi JSON (con debounce autosave) e preferenze locali UI.
 
 ---
 
@@ -58,20 +65,25 @@ Architettura a componenti pronti per massimizzare la velocità di estensione del
 2. **Configurazione Vincoli**: L'utente setta constraint ex-ante (es. max risorse per-task) tramite la UI modale `TaskManagementDialog` (estendendo `AppModalWindow`).
 3. **Dispatch & Lifecycle**: `SolverState.optimize()` costruisce il payload → asincrono polling (possibilità di interrupt atomico interattivo).
 4. **Aggiornamento Stato**: Ricevuto status `done` → propagazione in `SolverState.kpiResult` e ricaricamento overlay Gantt su `LayoutState._refreshLayout`.
+5. **Modalità Draft & Mutazioni Manuali**: Attivazione di `DraftingState.isDraftMode` per consentire swap di allocazione point-and-click N-a-M:
+   - Le mutazioni rimangono transitorie e isolate in `DraftingState` fino alla conferma.
+   - Al `confirmSwap()`, le modifiche vengono committate in `DataState` e riconvalidate tramite riesecuzione solver o ricalcolo sincrono.
 
 ---
 
 ## 7. Guardrails Anti-Regressione
 - **Esilio Logica Matematica**: Tutta la logica di calcolo dei KPI aziendali e della topologia spaziale Gantt risiede nel Python. Il Frontend (e `GanttLayoutEngine`) parsa ed esegue esclusivamente binding visuale.
-- **Sola Lettura Consultiva**: La UI della griglia Gantt è sigillata e puramente consultiva. Assoluto divieto architetturale di interazione post-solving (Drag & Drop interdetto). Modifiche ammesse solo operando sui vincoli ex-ante.
-- **Rendering Overlay Prestante**: La matrice visiva Gantt adopera `CustomPainter` stratificati in `gantt_tasks_painter.dart` protetti da `RepaintBoundary`. Vietato il `context.watch` sulle leaf della griglia scrollabile per evitare repaint a cascata.
+- **Integrità del Piano & Draft Mode**: La griglia Gantt standard è consultiva e non consente Drag & Drop ad-hoc arbitrario. Eventuali alterazioni manuali sono vincolate alla modalità controllata **Draft Mode** con validazione delle finestre temporali, bilanciamento del numero di giorni scambiati e commit esplicito tramite `DraftingState`.
+- **Rendering Canvas ad Alte Prestazioni**: La matrice visiva Gantt adotta il rendering unificato su Canvas ([`GanttCanvasChart`](file:///c:/Users/loris/Documents/Programmazione/Babbo/AcPlanner/lib/widgets/gantt/gantt_canvas_chart.dart) e `gantt_tasks_painter.dart`) protetto da `RepaintBoundary`. Vietato l'uso di widget albero annidati per le singole celle e il `context.watch` sulle leaf della griglia scrollabile per prevenire frame drop e rebuild a cascata.
 - **Divieto Assoluto di Styling Inline**: È severamente proibito inserire colori hardcoded (`Color(...)`, `Colors.x`), dimensioni di padding ad-hoc (`EdgeInsets.all(...)` con numeri magici), raggi di curvatura non tokenizzati o definizioni `TextStyle` isolate nei file widget. Ogni componente deve usare esclusivamente `AppColors`, `AppSpacings`, `AppRadii`, `AppTypography` o estendere `AppModalWindow`, `AppStandardButton`, `AppSectionCard`.
 - **ID Sanitization**: Rimozione suffissi logici del solver (es. il pregresso `_B`) confinata a `task.id.normalizedTaskId` a uso strettamente UI.
 
 ---
 
 ## 8. UI Hotspots Critici
-- **`lib/screens/planner_screen.dart`**: Coordinatore di alto livello UI, deve ascoltare esclusivamente macro-stati limitando rebuild dell'albero.
-- **`lib/widgets/gantt/gantt_chart.dart`**: Layer grafico sensibile (Scrollable + Canvas Paint). Necessita di rigorosa separazione logica per frame drop prevention.
+- **`lib/screens/planner_orchestrator.dart` / `planner_screen.dart`**: Coordinatore di alto livello UI, deve ascoltare esclusivamente macro-stati limitando rebuild dell'albero.
+- **`lib/widgets/gantt/gantt_canvas_chart.dart` & `gantt_chart.dart`**: Layer grafico sensibile (Viewport Virtualizzato + CustomPainter). Necessita di rigorosa separazione logica per frame drop prevention sia in visualizzazione che durante le selezioni interattive di Draft Mode.
+- **`lib/widgets/panels/solution_quality_button.dart` & `details_panel.dart`**: Superficie di ispezione diagnostica infeasibility (`solverDiagnostics`) e metriche di qualità piano post-solving.
 - **`lib/widgets/dialogs/task_management_dialog.dart`**: Modale complessa di editing vincoli, punto di riferimento per l'utilizzo di `AppModalWindow`, `AppStandardButton` e `AppSectionCard`.
+
 

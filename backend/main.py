@@ -25,7 +25,7 @@ from core.config import settings
 from core.logger import configure_root_logger, get_logger
 from services.job_manager import job_manager, JobStatus
 from solver import solve_planning
-from models import OptimizationRequest, JobStatusResponse, GlobalSettings, SOLVER_SETTINGS_REGISTRY
+from models import OptimizationRequest, JobStatusResponse, GlobalSettings, SOLVER_SETTINGS_REGISTRY, RecomputeRequest
 from core.solver.time_utils import (
     parse_yymm_start_date,
     calculate_date_offset,
@@ -43,13 +43,26 @@ logger = get_logger('MAIN')
 # DISATTIVARE PER PRODUZIONE
 ENABLE_TELEMETRY = True
 
+from contextlib import asynccontextmanager
 import traceback
 # pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if ENABLE_TELEMETRY:
+        try:
+            from telemetry import ResourceMonitor
+            monitor = ResourceMonitor(interval=10)
+            monitor.start()
+        except Exception as tel_err:
+            logger.error(f"[TELEMETRY] Impossibile avviare il monitor delle risorse: {tel_err}")
+    yield
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    version=settings.VERSION
+    version=settings.VERSION,
+    lifespan=lifespan,
 )
 
 @app.get("/health")
@@ -59,16 +72,6 @@ def health_check():
         "project": settings.PROJECT_NAME,
         "timestamp": datetime.datetime.now().isoformat()
     }
-
-@app.on_event("startup")
-def startup_event():
-    if ENABLE_TELEMETRY:
-        try:
-            from telemetry import ResourceMonitor
-            monitor = ResourceMonitor(interval=10)
-            monitor.start()
-        except Exception as tel_err:
-            logger.error(f"[TELEMETRY] Impossibile avviare il monitor delle risorse: {tel_err}")
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
@@ -577,6 +580,120 @@ def get_job_status(job_id: str):
         logger.debug(f"[POLL_STATUS] job_id={job_id} status={response_obj.status} approx_size_bytes={approx_size}")
         return res_dict
     return job
+
+@app.post("/recompute", response_model=JobStatusResponse, response_model_exclude_none=True)
+async def recompute_planning(request: RecomputeRequest):
+    """Ricalcola sincronicamente i KPI e la griglia Gantt per uno schedule dato."""
+    try:
+        raw_schedule = request.schedule
+
+        dates = []
+        for e in raw_schedule:
+            dates.append(datetime.datetime.strptime(e['date'], "%Y-%m-%d"))
+
+        if not dates:
+            horizon_days = 30
+        else:
+            oldest = min(dates)
+            newest = max(dates)
+            horizon_days = (newest - oldest).days + 1
+            horizon_days = max(30, horizon_days)
+
+        completed_ids = []
+        ore_fatte = {}
+        for entry in raw_schedule:
+            tid = entry['task_id']
+            ore_fatte[tid] = ore_fatte.get(tid, 0.0) + entry['hours']
+
+        for t in request.tasks:
+            target = t.W_j
+            if target > 0 and (ore_fatte.get(t.ID_Task, 0.0) / target) >= 0.99:
+                completed_ids.append(t.ID_Task)
+
+        completed_ids = list(set(completed_ids))
+
+        logger.debug(f"[HMAX_PROGRESS] path=recompute h_max={request.settings.H_max}")
+        formatted = align_schedule_to_matrix(
+            raw_schedule,
+            completed_ids,
+            request.start_date,
+            horizon_days,
+            tasks=request.tasks,
+            n_max=request.settings.N_max,
+            h_max=request.settings.H_max
+        )
+
+        days_per_task = {}
+        for entry in raw_schedule:
+            tid = entry['task_id']
+            d_str = entry['date']
+            if tid not in days_per_task:
+                days_per_task[tid] = set()
+            days_per_task[tid].add(d_str)
+
+        task_kpi_map = {}
+        tasks_info = []
+        for t in request.tasks:
+            tid = t.ID_Task
+            wj = t.W_j
+            wd_needed = int(math.ceil(wj / request.settings.H_max))
+            wd_planned = len(days_per_task.get(tid, set()))
+            prog = ore_fatte.get(tid, 0.0) / wj if wj > 0 else 0.0
+            is_comp_solver = tid in completed_ids
+            is_comp_real = prog >= 0.99
+
+            task_kpi_map[tid] = {
+                "working_days_needed": wd_needed,
+                "working_days_planned": wd_planned,
+                "is_completed_solver": is_comp_solver,
+                "is_completed_real": is_comp_real,
+                "progress_real": round(prog, 4)
+            }
+            t_dict = t.model_dump()
+            t_dict.update(task_kpi_map[tid])
+            tasks_info.append(t_dict)
+
+        for entry in raw_schedule:
+            tid = entry['task_id']
+            if tid in task_kpi_map:
+                entry.update(task_kpi_map[tid])
+
+        kpis = calculate_kpis_python(
+            request.tasks,
+            raw_schedule,
+            request.settings.N_max,
+            request.settings.N_vans,
+            request.settings.H_max,
+            request.capacity_modifiers,
+            request.start_date,
+            horizon_days
+        )
+
+        gantt_grid = calculate_gantt_grid_python(
+            formatted,
+            request.settings.N_max,
+            request.capacity_modifiers,
+            request.start_date,
+            horizon_days
+        )
+
+        perform_sanity_check(gantt_grid, kpis)
+
+        response_obj = JobStatusResponse(
+            job_id="recompute-sync",
+            status="done",
+            progress=100,
+            result=raw_schedule,
+            schedule=raw_schedule,
+            formatted_results=formatted,
+            tasks=tasks_info,
+            kpis=kpis,
+            gantt_grid=gantt_grid
+        )
+        return response_obj.model_dump(exclude_none=True)
+    except Exception as e:
+        logger.exception("Fallimento durante il ricalcolo sincrono")
+        raise HTTPException(status_code=400, detail=f"Errore durante il ricalcolo: {str(e)}")
 
 @app.post("/optimize/stop/{job_id}")
 def stop_optimization(job_id: str):

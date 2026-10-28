@@ -45,8 +45,8 @@ def test_pruning_and_memory():
 
     # 1. Verifica che la memoria NON cresca linearmente (se crescesse linearmente, a 150 jobs avremmo >100MB)
     # Dovrebbe rimanere stabile intorno alla dimensione di K+1 payload (~3-10MB max per overhead python)
-    assert mem_history[149] < mem_history[3] * 3.0, (
-        f"Memory grew too much: job 4={mem_history[3]} vs job 150={mem_history[149]}"
+    assert (mem_history[149] - mem_history[3]) < 5 * 1024 * 1024, (
+        f"Memory grew linearly: delta={mem_history[149] - mem_history[3]}"
     )
     assert mem_history[149] < 15 * 1024 * 1024, f"Memory exceeded 15MB: {mem_history[149]}"
 

@@ -16,9 +16,11 @@ Applicazione desktop (Flutter + Python OR-Tools) per l'ottimizzazione mensile de
 ---
 
 ## 3. Output Utente
-- **Griglia Gantt**: Matrice di celle visive a sola lettura (read-only, divieto architetturale Drag&Drop). Corsie e adiacenze determinate dal backend.
-- **KPI Aziendali**: Calcolati esclusivamente dal Backend (Saturazione %, Completamento, Utilizzo Furgoni, Frammentazione). Client totalmente passivo.
-- **I/O e Persistenza**: JSON (Scenari, Autosave con debounce), XLSX/CSV (Export output).
+- **Griglia Gantt**: Matrice visualizzata ad alte prestazioni via Canvas virtualizzato (`GanttCanvasChart`).
+  - **Modalità Consultazione**: Lettura protetta senza interazioni distruttive o Drag & Drop libero non vincolato.
+  - **Modalità Draft (Mutazione Controllata)**: Interfaccia interattiva point-and-click per swap atomico N-a-M tra cantieri, con selezione singola o a intervallo (Shift-click).
+- **KPI Aziendali**: Calcolati rigorosamente dal Backend (Saturazione %, Completamento, Utilizzo Furgoni, Frammentazione). Client totalmente passivo.
+- **I/O e Persistenza (`ScenarioModel`)**: File JSON su disco (scenari e autosave debounced) contenenti stato integrale: `tasks`, `modifiers`, `settings`, `schedule`, `backendKpis`, `backendGanttGrid` e cache metriche/`solverDiagnostics`. Export XLSX/CSV per reportistica esterna.
 
 ---
 
@@ -29,6 +31,9 @@ Applicazione desktop (Flutter + Python OR-Tools) per l'ottimizzazione mensile de
 - **Split Manuale (_A / _B)**: Permette all'utente di dividere un cantiere. `_B` assorbe il residuo ore con priorità/stand-by indipendenti.
 - **Stand-by (Pausa)**: Cantieri `is_standby=true` ignorati in ottimizzazione e senza consumo ore. (Visualizzati opachi).
 - **Past Due Clamping**: Scadenze antecedenti l'orizzonte vengono clampate al Giorno 0 forzando la priorità (gestione arretrati).
+- **Swap Interattivo N-a-M (Draft Mode)**:
+  - Consente di scambiare blocchi temporali tra cantieri selezionando $N$ giorni dal task sorgente e accumulando $N$ giorni complessivi tra 1 o più task target.
+  - Lo stato transitorio è confinato in `DraftingState`. Al commit (`confirmSwap`), la mutazione viene applicata a `DataState` e validata ricalcolando i risultati (via solver completo o sincrono `/recompute`).
 
 ---
 
@@ -42,9 +47,11 @@ Applicazione desktop (Flutter + Python OR-Tools) per l'ottimizzazione mensile de
 | `failed` | Eccezione Python o crash. |
 
 - **Gestione Stop & Graceful Exit**: L'arresto interattivo (`stop_requested`) interrompe il solver restituendo la soluzione parziale se già trovata (`FEASIBLE`).
+- **Ricalcolo Sincrono (`/recompute`)**: Endpoint dedicato per il ricalcolo istantaneo di metriche KPI e griglia visuale a valle di mutazioni manuali o modifiche puntuali, bypassando l'attesa del solver CP-SAT completo.
 - **Safe SWIG Access**: L'accesso post-solve a OR-Tools C++ (`Value()`, `ObjectiveValue()`) è isolato tramite guardia/try-except per eludere access violation (Segfault Windows).
 
 ---
 
-## 6. Open Questions
-- *Auto-fill Stand-by*: Passaggio post-ottimizzazione per allocare task `stand-by` nella capacità oraria rimasta vacante.
+## 6. Roadmap e Future Estensioni
+- **Auto-fill Stand-by (Pianificato)**: Algoritmo euristico post-ottimizzazione per allocare celermente cantieri marcati `is_standby=true` nelle ore residue rimaste libere (senza alterare la schedulazione ottima trovata dal solver CP-SAT per i cantieri prioritari).
+

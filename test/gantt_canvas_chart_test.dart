@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ac_planner/state/drafting_state.dart';
 import 'package:ac_planner/widgets/gantt/gantt_canvas_chart.dart';
 import 'package:ac_planner/widgets/gantt/gantt_canvas_constants.dart';
+import 'package:ac_planner/widgets/gantt/gantt_layout_engine.dart';
+import 'package:ac_planner/widgets/gantt/gantt_tasks_painter.dart';
 
 Widget _buildHost({
   int dayCount = 10,
@@ -12,6 +15,8 @@ Widget _buildHost({
   ColorScheme colorScheme = const ColorScheme.light(),
   Size? parentSize,
   Key? chartKey,
+  DraftingState? draftingState,
+  GanttLayoutResult? layout,
 }) {
   Widget content = GanttCanvasChart(
     key: chartKey,
@@ -20,6 +25,8 @@ Widget _buildHost({
     technicianColumnWidth: technicianColumnWidth,
     monthSeparatorRows: monthSeparatorRows,
     colorScheme: colorScheme,
+    draftingState: draftingState,
+    layout: layout,
   );
 
   if (parentSize != null) {
@@ -36,14 +43,14 @@ Widget _buildHost({
   );
 }
 
-Finder _findChartCustomPaint() {
+Finder _findChartCustomPaints() {
   return find.descendant(
     of: find.byType(GanttCanvasChart),
     matching: find.byType(CustomPaint),
   );
 }
 
-Finder _findChartRepaintBoundary() {
+Finder _findChartRepaintBoundaries() {
   return find.descendant(
     of: find.byType(GanttCanvasChart),
     matching: find.byType(RepaintBoundary),
@@ -66,42 +73,36 @@ void main() {
 
         expect(find.byType(GanttCanvasChart), findsOneWidget);
         expect(find.byType(LayoutBuilder), findsOneWidget);
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
       },
     );
 
     testWidgets(
-      'esiste una RepaintBoundary che contiene direttamente il CustomPaint renderer',
+      'esistono due RepaintBoundary distinti che contengono direttamente i CustomPaint renderer (Background e Tasks)',
       (tester) async {
         await tester.pumpWidget(
           _buildHost(parentSize: const Size(400.0, 300.0)),
         );
 
-        // Finder del RepaintBoundary all'interno di GanttCanvasChart
-        final repaintBoundaryFinder = _findChartRepaintBoundary();
-        expect(repaintBoundaryFinder, findsOneWidget);
+        final repaintBoundaryFinder = _findChartRepaintBoundaries();
+        expect(repaintBoundaryFinder, findsNWidgets(2));
 
-        // CustomPaint discendente di RepaintBoundary
         final customPaintInsideBoundary = find.descendant(
           of: repaintBoundaryFinder,
           matching: find.byType(CustomPaint),
         );
-        expect(customPaintInsideBoundary, findsOneWidget);
+        expect(customPaintInsideBoundary, findsNWidgets(2));
 
-        // CustomPaint non deve avere child (renderer puro)
-        final CustomPaint customPaintWidget = tester.widget(
-          customPaintInsideBoundary,
-        );
-        expect(customPaintWidget.child, isNull);
+        for (final element in tester.widgetList<CustomPaint>(customPaintInsideBoundary)) {
+          expect(element.child, isNull);
+        }
       },
     );
 
     testWidgets(
-      'il CustomPaint riceve una Size uguale ai vincoli del parent e non geometry.worldSize',
+      'i CustomPaint ricevono una Size uguale ai vincoli del parent e non geometry.worldSize',
       (tester) async {
         const parentSize = Size(400.0, 300.0);
-        // dayCount = 10 (10 * 48.0 = 480.0 h), slotCount = 5 (5 * 60.0 = 300.0 w)
-        // worldSize = Size(300.0, 480.0) != parentSize (Size(400.0, 300.0))
         const expectedWorldSize = Size(
           5 * 60.0,
           10 * GanttCanvasConstants.dayRowHeight,
@@ -109,18 +110,17 @@ void main() {
 
         await tester.pumpWidget(_buildHost(parentSize: parentSize));
 
-        final RenderBox renderBox = tester.renderObject(
-          _findChartCustomPaint(),
-        );
+        final paints = _findChartCustomPaints();
+        expect(paints, findsNWidgets(2));
 
+        for (final element in tester.widgetList<CustomPaint>(paints)) {
+          expect(element.size, equals(parentSize));
+          expect(element.size, isNot(equals(expectedWorldSize)));
+        }
+
+        final RenderBox renderBox = tester.renderObject(paints.first);
         expect(renderBox.size, equals(parentSize));
         expect(renderBox.size, isNot(equals(expectedWorldSize)));
-
-        final CustomPaint customPaintWidget = tester.widget(
-          _findChartCustomPaint(),
-        );
-        expect(customPaintWidget.size, equals(parentSize));
-        expect(customPaintWidget.size, isNot(equals(expectedWorldSize)));
       },
     );
 
@@ -128,9 +128,9 @@ void main() {
       await tester.pumpWidget(_buildHost(parentSize: const Size(10.0, 10.0)));
 
       expect(find.byType(GanttCanvasChart), findsOneWidget);
-      expect(_findChartCustomPaint(), findsOneWidget);
+      expect(_findChartCustomPaints(), findsNWidgets(2));
 
-      final RenderBox renderBox = tester.renderObject(_findChartCustomPaint());
+      final RenderBox renderBox = tester.renderObject(_findChartCustomPaints().first);
       expect(renderBox.size, equals(const Size(10.0, 10.0)));
     });
 
@@ -147,7 +147,7 @@ void main() {
         );
 
         expect(find.byType(GanttCanvasChart), findsOneWidget);
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
       },
     );
 
@@ -164,7 +164,7 @@ void main() {
         );
 
         expect(find.byType(GanttCanvasChart), findsOneWidget);
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
       },
     );
 
@@ -178,7 +178,7 @@ void main() {
           ),
         );
 
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
 
         // Rebuild con colWidth aumentato
         await tester.pumpWidget(
@@ -188,7 +188,7 @@ void main() {
           ),
         );
 
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
 
         final state = tester.state<GanttCanvasChartState>(
           find.byType(GanttCanvasChart),
@@ -207,7 +207,7 @@ void main() {
           ),
         );
 
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
 
         // Rebuild con separatori aggiornati
         await tester.pumpWidget(
@@ -217,7 +217,7 @@ void main() {
           ),
         );
 
-        expect(_findChartCustomPaint(), findsOneWidget);
+        expect(_findChartCustomPaints(), findsNWidgets(2));
       },
     );
 
@@ -245,5 +245,197 @@ void main() {
       expect(summary, contains('colWidth=70.0'));
       expect(summary, contains('viewport=Size(500.0, 350.0)'));
     });
+
+    test('GanttTasksPainter shouldRepaint rileva modifiche a sourceSelection', () {
+      final layout = GanttLayoutResult(
+        days: [
+          GanttDayLayout(
+            date: DateTime(2026, 10, 13),
+            cells: [
+              GanttCellLayout(
+                colIndex: 0,
+                type: GanttCellType.task,
+                taskId: 'T-101',
+              ),
+            ],
+          ),
+        ],
+        totalCols: 1,
+      );
+
+      final painter1 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        sourceSelection: null,
+      );
+
+      final painter2 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        sourceSelection: DraftSelection(
+          taskId: 'T-101',
+          selectedDays: {DateTime(2026, 10, 13)},
+        ),
+      );
+
+      expect(painter2.shouldRepaint(painter1), isTrue);
+      expect(painter1.shouldRepaint(painter1), isFalse);
+    });
+
+    test('GanttTasksPainter shouldRepaint rileva modifiche a targetSelections', () {
+      final layout = GanttLayoutResult(
+        days: [
+          GanttDayLayout(
+            date: DateTime(2026, 10, 13),
+            cells: [
+              GanttCellLayout(
+                colIndex: 0,
+                type: GanttCellType.task,
+                taskId: 'T-101',
+              ),
+            ],
+          ),
+        ],
+        totalCols: 1,
+      );
+
+      final painter1 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        targetSelections: const [],
+      );
+
+      final painter2 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        targetSelections: [
+          DraftSelection(
+            taskId: 'T-102',
+            selectedDays: {DateTime(2026, 10, 13)},
+          ),
+        ],
+      );
+
+      expect(painter2.shouldRepaint(painter1), isTrue);
+      expect(painter1.shouldRepaint(painter1), isFalse);
+    });
+
+    test('GanttTasksPainter shouldRepaint rileva modifiche a pendingOverrides', () {
+      final layout = GanttLayoutResult(
+        days: [
+          GanttDayLayout(
+            date: DateTime(2026, 10, 13),
+            cells: [
+              GanttCellLayout(
+                colIndex: 0,
+                type: GanttCellType.task,
+                taskId: 'T-101',
+              ),
+            ],
+          ),
+        ],
+        totalCols: 1,
+      );
+
+      final painter1 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        pendingOverrides: const [],
+      );
+
+      final painter2 = GanttTasksPainter(
+        layout: layout,
+        colWidth: 60.0,
+        rowHeight: 48.0,
+        selectedTaskId: null,
+        selectedCells: const {},
+        colorScheme: const ColorScheme.light(),
+        pendingOverrides: [
+          DraftOverride(
+            taskId: 'T-101',
+            originalDays: {DateTime(2026, 10, 13)},
+            deltaDays: 1,
+            deltaLanes: 0,
+          ),
+        ],
+      );
+
+      expect(painter2.shouldRepaint(painter1), isTrue);
+      expect(painter1.shouldRepaint(painter1), isFalse);
+    });
+  });
+
+  group('GanttCanvasChart Layering & Routing Architetturale', () {
+    final layout = GanttLayoutResult(
+      days: [
+        GanttDayLayout(
+          date: DateTime(2026, 10, 13),
+          cells: [
+            GanttCellLayout(
+              colIndex: 0,
+              type: GanttCellType.task,
+              taskId: 'TASK-1',
+            ),
+          ],
+        ),
+      ],
+      totalCols: 1,
+    );
+
+    testWidgets(
+      'Test Layering (A riposo): esattamente due layer sovrapposti nello Stack quando isDraftMode == false',
+      (tester) async {
+        final draftingState = DraftingState();
+        draftingState.setDraftMode(false);
+
+        await tester.pumpWidget(
+          _buildHost(
+            draftingState: draftingState,
+            layout: layout,
+            parentSize: const Size(400.0, 300.0),
+          ),
+        );
+
+        // Asserisce che ci siano esattamente due layer sovrapposti (RepaintBoundary e CustomPaint)
+        final boundaries = _findChartRepaintBoundaries();
+        final paints = _findChartCustomPaints();
+
+        expect(boundaries, findsNWidgets(2));
+        expect(paints, findsNWidgets(2));
+
+        // Entrambi i layer occupano l'intero stack tramite Positioned.fill
+        final positionedFills = tester.widgetList<Positioned>(
+          find.descendant(
+            of: find.byType(Stack),
+            matching: find.byType(Positioned),
+          ),
+        ).where(
+          (p) => p.left == 0.0 && p.top == 0.0 && p.right == 0.0 && p.bottom == 0.0,
+        );
+        expect(positionedFills.length, greaterThanOrEqualTo(2));
+      },
+    );
+
   });
 }
+
