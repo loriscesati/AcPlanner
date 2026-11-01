@@ -533,14 +533,12 @@ void main() {
               schedule,
             }) async => Result.error('HTTP 500: Server Error');
 
-        // 3. Esegui lo swap valido che fallisce lato server
-        solverState.setSwapSource(task1);
-        final swapResult = await solverState.executeSwap(
-          task2,
+        // 3. Simula tentativo di ricalcolo che fallisce lato server (stato inalterato)
+        final recomputeResult = await solverState.recomputeKPIsFromServer(
           appConfigState,
           dataState,
         );
-        expect(swapResult, isFalse);
+        expect(recomputeResult, isFalse);
 
         // 4. Invoca l'autosave attraverso il percorso testabile reale
         await scenarioState.autoSave(
@@ -696,14 +694,38 @@ void main() {
               'formatted_results': confirmedFormatted,
             });
 
-        // 3. Esegui lo swap valido che ha successo
-        solverState.setSwapSource(task1);
-        final swapResult = await solverState.executeSwap(
-          task2,
-          appConfigState,
-          dataState,
+        // 3. Esegui aggiornamento valido (task e schedule aggiornati)
+        dataState.replaceTwoTasksAtomically(
+          task1.copyWith(
+            startDateUserJ: '2026-05-02',
+            isManualModification: true,
+          ),
+          task2.copyWith(
+            startDateUserJ: '2026-05-01',
+            isManualModification: true,
+          ),
         );
-        expect(swapResult, isTrue);
+        solverState.loadResults(
+          schedule: [
+            ScheduleEntry(
+              date: DateTime(2026, 5, 1),
+              technicianId: 'Tech_1',
+              taskId: 'T2',
+              hours: 6.0,
+            ),
+            ScheduleEntry(
+              date: DateTime(2026, 5, 2),
+              technicianId: 'Tech_1',
+              taskId: 'T1',
+              hours: 6.0,
+            ),
+          ],
+          formattedResults: confirmedFormatted,
+          backendKpis: confirmedKpis,
+          backendGanttGrid: confirmedGrid,
+          config: appConfigState,
+          data: dataState,
+        );
 
         // 4. Invoca l'autosave attraverso il percorso testabile reale
         await scenarioState.autoSave(

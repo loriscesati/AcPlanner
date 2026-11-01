@@ -14,6 +14,9 @@ import 'gantt_layout_engine.dart';
 import '../dialogs/resource_management_dialog.dart';
 import 'gantt_zoom_controls.dart';
 import 'gantt_canvas_chart.dart';
+import 'gantt_controls_bar.dart';
+import 'gantt_wip_panel.dart';
+import 'gantt_date_presentation.dart';
 import 'package:flutter/gestures.dart';
 import '../../core/date_utils.dart';
 
@@ -29,7 +32,6 @@ class GanttChart extends StatefulWidget {
 }
 
 class _GanttChartState extends State<GanttChart> {
-  late final ScrollController _wipScrollController = ScrollController();
   late final FocusNode _focusNode = FocusNode();
 
   late int _visibleColumns;
@@ -39,8 +41,6 @@ class _GanttChartState extends State<GanttChart> {
   /// Currently selected cells (supports single-cell and block selection).
   Set<GanttCellSelected> _selectedCells = {};
 
-  /// Whether the bottom WIP / unplanned tasks panel is expanded.
-  bool _isWipExpanded = false;
 
   OverlayEntry? _canvasTooltipEntry;
   ({int day, int slot})? _currentCanvasHoverCell;
@@ -61,10 +61,6 @@ class _GanttChartState extends State<GanttChart> {
   @override
   void initState() {
     super.initState();
-    assert(() {
-      debugPrint('[GANTT_CANVAS] renderer=canvas-only');
-      return true;
-    }());
     _visibleColumns =
         widget.layout.totalCols; // Default zoom showing all columns
     _currentLayout = widget.layout;
@@ -89,7 +85,6 @@ class _GanttChartState extends State<GanttChart> {
     _currentCanvasHoverCell = null;
     _currentCanvasHoverDateIndex = null;
     _focusNode.dispose();
-    _wipScrollController.dispose();
     super.dispose();
   }
 
@@ -236,13 +231,6 @@ class _GanttChartState extends State<GanttChart> {
     final bool isTaskCell =
         cell != null && cell.type == GanttCellType.task && cell.taskId != null;
 
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_HIT] day=$dayIndex slot=$slotIndex alt=$isAltPressed task=${isTaskCell ? cell.taskId : null}',
-      );
-      return true;
-    }());
-
     if (isTaskCell) {
       context.read<SolverState>().setSelectedTask(cell.taskId!);
       if (isAltPressed) {
@@ -266,13 +254,6 @@ class _GanttChartState extends State<GanttChart> {
     final bool isTaskCell =
         cell != null && cell.type == GanttCellType.task && cell.taskId != null;
 
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_DOUBLE_TAP] day=$dayIndex slot=$slotIndex task=${isTaskCell ? cell.taskId : null} drawer=$isTaskCell',
-      );
-      return true;
-    }());
-
     if (isTaskCell) {
       context.read<SolverState>().setSelectedTask(cell.taskId!);
       _selectBlockDay(cell.taskId!, dayLayout.date);
@@ -287,10 +268,6 @@ class _GanttChartState extends State<GanttChart> {
   /// come nel ramo legacy.
   void _handleCanvasDateDoubleTap(int dayIndex) {
     if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
-      assert(() {
-        debugPrint('[GANTT_CANVAS_DATE_DBLCLICK] invalid_day=$dayIndex');
-        return true;
-      }());
       return;
     }
 
@@ -303,13 +280,6 @@ class _GanttChartState extends State<GanttChart> {
     final date = _currentLayout.days[dayIndex].date;
     final formattedDate =
         '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_DATE_DBLCLICK] day=$dayIndex date=$formattedDate opened=true',
-      );
-      return true;
-    }());
 
     _showUnavailabilityDialog(date);
   }
@@ -351,13 +321,6 @@ class _GanttChartState extends State<GanttChart> {
 
       action = isCellExcluded ? 'unavailability' : 'ignored';
     }
-
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_SECONDARY_TAP] day=$dayIndex slot=$slotIndex task=${isTaskCell ? cell.taskId : null} action=$action',
-      );
-      return true;
-    }());
 
     if (action == 'menu') {
       _showTaskContextMenu(
@@ -437,12 +400,6 @@ class _GanttChartState extends State<GanttChart> {
       if (_currentCanvasHoverCell != null) {
         _currentCanvasHoverCell = null;
         _removeCanvasTooltip();
-        assert(() {
-          debugPrint(
-            '[GANTT_CANVAS_HOVER] day=null slot=null kind=empty tooltip=false',
-          );
-          return true;
-        }());
       }
       return;
     }
@@ -457,12 +414,6 @@ class _GanttChartState extends State<GanttChart> {
     _removeCanvasTooltip();
 
     if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
-      assert(() {
-        debugPrint(
-          '[GANTT_CANVAS_HOVER] day=$dayIndex slot=$slotIndex kind=empty tooltip=false',
-        );
-        return true;
-      }());
       return;
     }
 
@@ -495,13 +446,6 @@ class _GanttChartState extends State<GanttChart> {
       tooltipText = null;
     }
 
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_HOVER] day=$dayIndex slot=$slotIndex kind=$kind tooltip=${tooltipText != null}',
-      );
-      return true;
-    }());
-
     if (tooltipText != null) {
       _showCanvasTooltip(tooltipText, globalPosition);
     }
@@ -512,10 +456,6 @@ class _GanttChartState extends State<GanttChart> {
       if (_currentCanvasHoverDateIndex != null) {
         _currentCanvasHoverDateIndex = null;
         _removeCanvasTooltip();
-        assert(() {
-          debugPrint('[GANTT_CANVAS_DATE_HOVER] day=null tooltip=false');
-          return true;
-        }());
       }
       return;
     }
@@ -529,10 +469,6 @@ class _GanttChartState extends State<GanttChart> {
     _removeCanvasTooltip();
 
     if (dayIndex < 0 || dayIndex >= _currentLayout.days.length) {
-      assert(() {
-        debugPrint('[GANTT_CANVAS_DATE_HOVER] day=$dayIndex tooltip=false');
-        return true;
-      }());
       return;
     }
 
@@ -555,13 +491,6 @@ class _GanttChartState extends State<GanttChart> {
         (row.tooltipText != null && row.tooltipText!.isNotEmpty)
         ? row.tooltipText
         : null;
-
-    assert(() {
-      debugPrint(
-        '[GANTT_CANVAS_DATE_HOVER] day=$dayIndex tooltip=${tooltipText != null}',
-      );
-      return true;
-    }());
 
     if (tooltipText != null) {
       _showCanvasTooltip(tooltipText, globalPosition);
@@ -616,20 +545,8 @@ class _GanttChartState extends State<GanttChart> {
             dayIndex: targetDayIndex,
             slotIndex: targetSlotIndex,
           );
-          assert(() {
-            debugPrint(
-              '[GANTT_CANVAS_FOCUS] task=$selectedTaskId day=$targetDayIndex slot=$targetSlotIndex applied=true',
-            );
-            return true;
-          }());
         } else {
           _canvasFocusTarget = null;
-          assert(() {
-            debugPrint(
-              '[GANTT_CANVAS_FOCUS] task=$selectedTaskId unmapped=true',
-            );
-            return true;
-          }());
         }
       } else {
         _canvasFocusTarget = null;
@@ -692,7 +609,7 @@ class _GanttChartState extends State<GanttChart> {
               (dataState.modifiers[normalizedDate]?.chiusuraAziendale ?? false);
 
           dateRows.add(
-            _buildCalendarDayPresentation(
+            GanttDatePresentation.buildCalendarDayPresentation(
               date: day.date,
               rowIndex: dayIndex,
               isWeekend: isWeekend,
@@ -727,42 +644,10 @@ class _GanttChartState extends State<GanttChart> {
               'Canvas date row date mismatch at index $i: $rDate vs $lDate',
             );
           }
-          final modeStr = switch (calendarViewMode) {
-            GanttCalendarViewMode.none => 'normal',
-            GanttCalendarViewMode.saturation => 'saturation',
-            GanttCalendarViewMode.vans => 'vans',
-          };
-          final coloredCount = dateRows.where((r) {
-            if (calendarViewMode == GanttCalendarViewMode.none) return false;
-            final bg = r.heatmapBackgroundColor;
-            if (bg == null) return false;
-            return bg != const Color(0xFFEEEEEE) &&
-                bg != const Color(0xFFF8F8F8) &&
-                bg != Colors.white;
-          }).length;
-          final labelsCount = dateRows
-              .where(
-                (r) =>
-                    r.secondaryLabel != null && r.secondaryLabel!.contains('('),
-              )
-              .length;
-          debugPrint(
-            '[GANTT_CANVAS_HEATMAP] mode=$modeStr days=${dateRows.length} colored=$coloredCount labels=$labelsCount',
-          );
           return true;
         }());
 
         _canvasDateRows = dateRows;
-
-        assert(() {
-          const mode = 'canvas';
-          const bool tasksLayer = true;
-          const bool chrome = true;
-          debugPrint(
-            '[GANTT_RENDERER] mode=$mode days=${_currentLayout.days.length} slots=${_currentLayout.totalCols} colWidth=$colWidth nonWorkingDays=${nonWorkingDays.length} dateRows=${dateRows.length} tasksLayer=$tasksLayer chrome=$chrome selectedCells=${_selectedCells.length} lockedTasks=${lockedTaskIds.length}',
-          );
-          return true;
-        }());
 
         final unplannedTasks = _getUnplannedTasks(context);
         final hasUnplanned = unplannedTasks.isNotEmpty;
@@ -772,7 +657,7 @@ class _GanttChartState extends State<GanttChart> {
           autofocus: true,
           child: Column(
             children: [
-              _buildGanttControlsBar(context),
+              const GanttControlsBar(),
               Expanded(
                 child: Stack(
                   alignment: Alignment.topLeft,
@@ -815,187 +700,11 @@ class _GanttChartState extends State<GanttChart> {
                   ],
                 ),
               ),
-              if (hasUnplanned) _buildWipPanel(context, unplannedTasks),
+              if (hasUnplanned) GanttWipPanel(unplannedTasks: unplannedTasks),
             ],
           ),
         );
       },
-    );
-  }
-
-  Widget _buildGanttControlsBar(BuildContext context) {
-    final draftingState = context.watch<DraftingState?>();
-    if (draftingState == null) return const SizedBox.shrink();
-
-    final isDraft = draftingState.isDraftMode;
-    final isSwapReady = draftingState.isSwapReady;
-    final sourceSelection = draftingState.sourceSelection;
-    final pendingOverrides = draftingState.pendingOverrides;
-    final theme = Theme.of(context);
-
-    if (isDraft) {
-      final String bannerText;
-      if (sourceSelection == null) {
-        bannerText =
-            'Passo 1: Seleziona il cantiere o i giorni da spostare (Sorgente)';
-      } else if (!isSwapReady) {
-        bannerText =
-            'Passo 2: Seleziona destinazione (Assegnati ${draftingState.targetDaysCount} su ${sourceSelection.selectedDays.length} gg)';
-      } else {
-        bannerText = 'Passo 3: Pronto per lo scambio. Premi INVIO.';
-      }
-
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primary,
-          border: Border(
-            bottom: BorderSide(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
-            ),
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              isSwapReady
-                  ? Icons.swap_horiz
-                  : (sourceSelection != null
-                      ? Icons.arrow_forward
-                      : Icons.touch_app),
-              size: 20,
-              color: theme.colorScheme.onPrimary,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                bannerText,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.onPrimary,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 12),
-            AppStandardButton(
-              label: 'Annulla (ESC)',
-              icon: Icons.close,
-              variant: AppButtonVariant.outlined,
-              isCompact: true,
-              onPressed: () {
-                draftingState.cancelSelection();
-              },
-            ),
-            const SizedBox(width: 8),
-            AppStandardButton(
-              label: 'Conferma Scambio (INVIO)',
-              icon: Icons.check,
-              variant: AppButtonVariant.success,
-              isCompact: true,
-              onPressed:
-                  isSwapReady ? () => draftingState.confirmSwap(context) : null,
-            ),
-            if (pendingOverrides.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              IconButton(
-                icon: Icon(
-                  Icons.undo,
-                  size: 20,
-                  color: theme.colorScheme.onPrimary,
-                ),
-                tooltip: 'Annulla Tutte',
-                visualDensity: VisualDensity.compact,
-                onPressed: () {
-                  draftingState.clearOverrides();
-                },
-              ),
-              const SizedBox(width: 4),
-              AppStandardButton(
-                label: 'Applica Modifiche (${pendingOverrides.length})',
-                icon: Icons.check,
-                variant: AppButtonVariant.secondary,
-                isCompact: true,
-                onPressed: () {
-                  final overrides = draftingState.pendingOverrides;
-                  context.read<DataState>().applyDraftOverrides(overrides);
-                  draftingState.setDraftMode(false);
-                  context.read<SolverState>().optimize(
-                    config: context.read<AppConfigState>(),
-                    dataState: context.read<DataState>(),
-                  );
-                },
-              ),
-            ],
-          ],
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          bottom: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.calendar_month,
-            size: 18,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(width: 8),
-          Text(
-            'Pianificazione Gantt',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: theme.colorScheme.onSurface,
-            ),
-          ),
-          const Spacer(),
-          if (pendingOverrides.isNotEmpty) ...[
-            IconButton(
-              icon: const Icon(Icons.undo, size: 20),
-              tooltip: 'Annulla Tutte',
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                draftingState.clearOverrides();
-              },
-            ),
-            const SizedBox(width: 8),
-            AppStandardButton(
-              label: 'Applica Modifiche (${pendingOverrides.length})',
-              icon: Icons.check,
-              variant: AppButtonVariant.primary,
-              isCompact: true,
-              onPressed: () {
-                final overrides = draftingState.pendingOverrides;
-                context.read<DataState>().applyDraftOverrides(overrides);
-                draftingState.setDraftMode(false);
-                context.read<SolverState>().optimize(
-                  config: context.read<AppConfigState>(),
-                  dataState: context.read<DataState>(),
-                );
-              },
-            ),
-            const SizedBox(width: 8),
-          ],
-          AppStandardButton(
-            label: 'Modifica Bozza',
-            icon: Icons.edit_outlined,
-            variant: AppButtonVariant.outlined,
-            isCompact: true,
-            onPressed: () {
-              context.read<DraftingState>().toggleDraftMode();
-            },
-          ),
-        ],
-      ),
     );
   }
 
@@ -1004,175 +713,6 @@ class _GanttChartState extends State<GanttChart> {
       if (cell.colIndex == colIndex) return cell;
     }
     return null;
-  }
-
-  static double _getPersonnelCapacity(
-    DateTime targetDate,
-    Map<DateTime, DayCapacityModifiers> modifiers,
-    AppConfigState config,
-  ) {
-    final normalized = DateTime(
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
-    );
-    final mod = modifiers[normalized];
-    if (mod?.straordinario != null) {
-      return mod!.straordinario!.numTecnici.toDouble();
-    }
-    if (targetDate.weekday == DateTime.sunday) return 0.0;
-    if (mod != null && mod.chiusuraAziendale) return 0.0;
-    if (targetDate.weekday == DateTime.saturday) return 0.0;
-
-    final int effectiveNMax =
-        (config.nMax - (mod?.tecnicoIndisponibile ?? 0) - (mod?.demo ?? 0))
-            .clamp(0, config.nMax);
-    return effectiveNMax.toDouble();
-  }
-
-  static double _getScheduledPersonnel(
-    DateTime targetDate,
-    List<ScheduleEntry>? schedule,
-  ) {
-    if (schedule == null) return 0.0;
-    final normalized = DateTime(
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
-    );
-    return schedule
-        .where(
-          (e) => DateTime(e.date.year, e.date.month, e.date.day) == normalized,
-        )
-        .length
-        .toDouble();
-  }
-
-  static double _getScheduledVans(
-    DateTime targetDate,
-    List<ScheduleEntry>? schedule,
-  ) {
-    if (schedule == null) return 0.0;
-    final normalized = DateTime(
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
-    );
-    final dayEntries = schedule
-        .where(
-          (e) => DateTime(e.date.year, e.date.month, e.date.day) == normalized,
-        )
-        .toList();
-
-    final Map<String, int> techsPerTask = {};
-    for (final entry in dayEntries) {
-      if (entry.taskId.isEmpty || entry.taskId == '__idle__') continue;
-      techsPerTask[entry.taskId] = (techsPerTask[entry.taskId] ?? 0) + 1;
-    }
-
-    int totalVans = 0;
-    techsPerTask.forEach((taskId, techsCount) {
-      totalVans += (techsCount + 2) ~/ 3;
-    });
-
-    return totalVans.toDouble();
-  }
-
-  static double _getVansCapacity(
-    DateTime targetDate,
-    Map<DateTime, DayCapacityModifiers> modifiers,
-    AppConfigState config,
-  ) {
-    final normalized = DateTime(
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
-    );
-    final mod = modifiers[normalized];
-    final demoCount = mod?.demo ?? 0;
-    final meccanicoCount = mod?.meccanico ?? 0;
-    return (config.vansCount - demoCount - meccanicoCount)
-        .clamp(0, config.vansCount)
-        .toDouble();
-  }
-
-  static GanttCanvasDateRow _buildCalendarDayPresentation({
-    required DateTime date,
-    required int rowIndex,
-    required bool isWeekend,
-    required bool isCompanyClosure,
-    required Map<DateTime, DayCapacityModifiers> modifiers,
-    required AppConfigState config,
-    required List<ScheduleEntry>? schedule,
-    required GanttCalendarViewMode viewMode,
-    required ColorScheme colorScheme,
-  }) {
-    const dayNames = ["LUN", "MAR", "MER", "GIO", "VEN", "SAB", "DOM"];
-    final normalizedDate = DateTime(date.year, date.month, date.day);
-    final mod = modifiers[normalizedDate];
-    final hasOvertime = mod?.straordinario != null;
-    final isClosed = isCompanyClosure || (mod?.chiusuraAziendale ?? false);
-
-    Color textColor = Colors.grey[700]!;
-    Color bgColor = rowIndex.isEven ? const Color(0xFFF8F8F8) : Colors.white;
-
-    double sat = 0.0;
-    String labelSuffix = "";
-    if (viewMode == GanttCalendarViewMode.saturation) {
-      final double cap = _getPersonnelCapacity(date, modifiers, config);
-      final double scheduled = _getScheduledPersonnel(date, schedule);
-      sat = cap > 0.0 ? (scheduled / cap).clamp(0.0, 1.0) : 0.0;
-      labelSuffix = " (${scheduled.toInt()}/${cap.toInt()})";
-    } else if (viewMode == GanttCalendarViewMode.vans) {
-      final double cap = _getVansCapacity(date, modifiers, config);
-      final double scheduled = _getScheduledVans(date, schedule);
-      sat = cap > 0.0 ? (scheduled / cap).clamp(0.0, 1.0) : 0.0;
-      labelSuffix = " (${scheduled.toInt()}/${cap.toInt()})";
-    }
-
-    if (viewMode != GanttCalendarViewMode.none && sat > 0.0) {
-      final targetColor = viewMode == GanttCalendarViewMode.saturation
-          ? colorScheme.secondary
-          : colorScheme.tertiary;
-      final double satExponential = sat * sat;
-      final double targetAlpha = (satExponential * 0.8).clamp(0.05, 0.8);
-      bgColor = Color.lerp(bgColor, targetColor, targetAlpha)!;
-    } else if ((isWeekend || isClosed) && !hasOvertime) {
-      textColor = Colors.grey[400]!;
-      bgColor = const Color(0xFFEEEEEE);
-    }
-
-    final String dayName = dayNames[date.weekday - 1];
-    final String secondaryLabel = viewMode != GanttCalendarViewMode.none
-        ? "$dayName$labelSuffix"
-        : dayName;
-
-    final Color secondaryTextColor =
-        viewMode != GanttCalendarViewMode.none && sat > 0.0
-        ? colorScheme.primary
-        : textColor.withValues(alpha: 0.7);
-
-    final String? overtimeBadgeText = hasOvertime
-        ? "${mod!.straordinario!.numTecnici}t${mod.straordinario!.mezzaGiornata ? '½' : ''}"
-        : null;
-
-    final String tooltipText = hasOvertime
-        ? "Straordinario Attivo"
-        : (viewMode != GanttCalendarViewMode.none
-              ? "Saturazione: ${(sat * 100).toStringAsFixed(0)}%$labelSuffix"
-              : "Doppio click per gestire");
-
-    return GanttCanvasDateRow(
-      date: date,
-      isWeekend: isWeekend,
-      isCompanyClosure: isClosed,
-      heatmapBackgroundColor: bgColor,
-      heatmapForegroundColor: textColor,
-      secondaryTextColor: secondaryTextColor,
-      secondaryLabel: secondaryLabel,
-      overtimeBadgeText: overtimeBadgeText,
-      tooltipText: tooltipText,
-    );
   }
 
   void _showUnavailabilityDialog(DateTime date) {
@@ -1367,341 +907,6 @@ class _GanttChartState extends State<GanttChart> {
       return !hasVisibleHours;
     }).toList();
   }
-
-  Widget _buildWipPanel(BuildContext context, List<TaskModel> unplannedTasks) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: colorScheme.surface,
-        border: Border(
-          top: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.5),
-            width: 1.0,
-          ),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Material(
-            color: colorScheme.surfaceContainerLow,
-            child: InkWell(
-              onTap: () {
-                setState(() {
-                  _isWipExpanded = !_isWipExpanded;
-                });
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.pending_actions_rounded,
-                      color: colorScheme.primary,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 12),
-                    Flexible(
-                      child: Text(
-                        "Cantieri Non Pianificati (WIP)",
-                        style: TextStyle(
-                          fontFamily: 'Neuropol',
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.onSurface,
-                          letterSpacing: 0.2,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colorScheme.primary.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: colorScheme.primary.withValues(alpha: 0.15),
-                        ),
-                      ),
-                      child: Text(
-                        "${unplannedTasks.length}",
-                        style: TextStyle(
-                          color: colorScheme.primary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      _isWipExpanded ? "Nascondi" : "Mostra",
-                      style: TextStyle(
-                        fontFamily: 'Outfit',
-                        fontSize: 12,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    RotationTransition(
-                      turns: AlwaysStoppedAnimation(_isWipExpanded ? 0.5 : 0.0),
-                      child: Icon(
-                        Icons.keyboard_arrow_up_rounded,
-                        color: colorScheme.onSurfaceVariant,
-                        size: 20,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeInOut,
-            child: Container(
-              height: _isWipExpanded ? 135.0 : 0.0,
-              width: double.infinity,
-              color: colorScheme.surface,
-              child: _isWipExpanded
-                  ? Listener(
-                      onPointerSignal: (pointerSignal) {
-                        if (pointerSignal is PointerScrollEvent) {
-                          final double delta = pointerSignal.scrollDelta.dy;
-                          if (delta != 0) {
-                            final double newOffset =
-                                (_wipScrollController.offset + delta).clamp(
-                                  0.0,
-                                  _wipScrollController.position.maxScrollExtent,
-                                );
-                            _wipScrollController.jumpTo(newOffset);
-                          }
-                        }
-                      },
-                      child: Scrollbar(
-                        controller: _wipScrollController,
-                        thumbVisibility: true,
-                        trackVisibility: true,
-                        child: ListView.builder(
-                          controller: _wipScrollController,
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(
-                            20,
-                            12,
-                            20,
-                            20,
-                          ), // Spazio per la scrollbar al fondo
-                          itemCount: unplannedTasks.length,
-                          itemBuilder: (context, index) {
-                            final task = unplannedTasks[index];
-                            final Color priorityColor = task.priorita <= 3
-                                ? const Color(0xFF0288D1)
-                                : task.priorita <= 6
-                                ? const Color(0xFFFFA000)
-                                : const Color(0xFFD32F2F);
-                            return _WipTaskCard(
-                              task: task,
-                              priorityColor: priorityColor,
-                              colorScheme: colorScheme,
-                              onTap: () {
-                                final solver = context.read<SolverState>();
-                                solver.setSelectedTask(task.id);
-                                scaffoldKey.currentState?.openEndDrawer();
-                                AppLogger.trace(
-                                  'GANTT',
-                                  '[WIP_CARD_CLICK] taskId=${task.id} opened_drawer=true',
-                                );
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _WipTaskCard extends StatefulWidget {
-  final TaskModel task;
-  final Color priorityColor;
-  final ColorScheme colorScheme;
-  final VoidCallback onTap;
-
-  const _WipTaskCard({
-    required this.task,
-    required this.priorityColor,
-    required this.colorScheme,
-    required this.onTap,
-  });
-
-  @override
-  State<_WipTaskCard> createState() => _WipTaskCardState();
-}
-
-class _WipTaskCardState extends State<_WipTaskCard> {
-  bool _isHovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final task = widget.task;
-    final colorScheme = widget.colorScheme;
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: 220,
-        margin: const EdgeInsets.only(right: 12),
-        decoration: BoxDecoration(
-          color: colorScheme.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: _isHovered
-                ? colorScheme.primary.withValues(alpha: 0.5)
-                : colorScheme.outlineVariant.withValues(alpha: 0.7),
-            width: _isHovered ? 1.5 : 1.0,
-          ),
-          boxShadow: _isHovered
-              ? [
-                  BoxShadow(
-                    color: colorScheme.shadow.withValues(alpha: 0.05),
-                    blurRadius: 8,
-                    offset: const Offset(0, 4),
-                  ),
-                ]
-              : null,
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-                onTap: widget.onTap,
-                child: Stack(
-                  children: [
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 5,
-                      child: Container(color: widget.priorityColor),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  task.id,
-                                  style: const TextStyle(
-                                    fontFamily: 'Outfit',
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: -0.2,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              if (task.isFixed || task.preemptionLock) ...[
-                                Tooltip(
-                                  message: "Data fissata / Cantiere bloccato",
-                                  child: Icon(
-                                    Icons.lock_rounded,
-                                    size: 14,
-                                    color: colorScheme.primary,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              Icon(
-                                Icons.warning_amber_rounded,
-                                size: 14,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.6,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const Spacer(),
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.access_time_rounded,
-                                size: 13,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.7,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                "${task.hours.toStringAsFixed(1)} h richieste",
-                                style: TextStyle(
-                                  fontFamily: 'Outfit',
-                                  fontSize: 12,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.calendar_today_rounded,
-                                size: 13,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.7,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  task.dueDate != null
-                                      ? "Scadenza: ${task.dueDate}"
-                                      : "Nessuna scadenza",
-                                  style: TextStyle(
-                                    fontFamily: 'Outfit',
-                                    fontSize: 11,
-                                    color: colorScheme.onSurfaceVariant
-                                        .withValues(alpha: 0.8),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-    );
-  }
-
 
 }
 
